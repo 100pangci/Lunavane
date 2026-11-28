@@ -30,9 +30,21 @@ val gitVersionName = runCatching {
     ?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) }
     ?: "0.0.0"
 
+val releaseSigningValues = listOf(
+    "LUNAVANE_RELEASE_STORE_FILE",
+    "LUNAVANE_RELEASE_STORE_PASSWORD",
+    "LUNAVANE_RELEASE_KEY_ALIAS",
+    "LUNAVANE_RELEASE_KEY_PASSWORD",
+).associateWith { providers.environmentVariable(it).orNull }
+val missingReleaseSigningValues = releaseSigningValues.filterValues { it.isNullOrBlank() }.keys
+val releaseStoreFile = releaseSigningValues["LUNAVANE_RELEASE_STORE_FILE"]
+    ?.takeIf { it.isNotBlank() }
+    ?.let(rootProject::file)
+
 android {
     namespace = "nova.lunavane"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
     ndkVersion = "28.0.13004108"
 
     defaultConfig {
@@ -54,11 +66,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (missingReleaseSigningValues.isEmpty()) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseSigningValues.getValue("LUNAVANE_RELEASE_STORE_PASSWORD")
+                keyAlias = releaseSigningValues.getValue("LUNAVANE_RELEASE_KEY_ALIAS")
+                keyPassword = releaseSigningValues.getValue("LUNAVANE_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
         }
         release {
+            if (missingReleaseSigningValues.isEmpty()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
         }
     }
@@ -82,6 +108,28 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+}
+
+val verifyReleaseSigning by tasks.registering {
+    group = "verification"
+    description = "Checks that a release keystore and credentials are configured."
+    doLast {
+        if (missingReleaseSigningValues.isNotEmpty()) {
+            throw GradleException(
+                "Release signing is required. Configure: ${missingReleaseSigningValues.joinToString()}. " +
+                    "Keep passwords and keystore files out of source control."
+            )
+        }
+        if (releaseStoreFile?.isFile != true) {
+            throw GradleException("Release keystore file does not exist: $releaseStoreFile")
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name in setOf("assembleRelease", "packageRelease", "bundleRelease", "signReleaseBundle")) {
+        dependsOn(verifyReleaseSigning)
     }
 }
 
