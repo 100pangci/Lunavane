@@ -2,7 +2,7 @@
 
 Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier One Core 1.16.2、Android `VpnService`、Kotlin、Jetpack Compose 和 JNI/C++。它会把 Core 下发的网络配置应用到系统 TUN，并在应用数据路径中转发虚拟网络数据包。
 
-项目仍在开发中，目前提供可构建的 Debug 版本。维护者已在一台 Android 真机上验证加入 ZeroTier 网络，并通过受管 LAN 路由访问局域网 NAS。设备、Android 版本、ZeroTier 网络配置和底层 UDP 连通性会影响实际结果；这项验证不代表所有环境均受支持。
+项目仍在开发中。维护者已在一台 Android 真机上验证加入 ZeroTier 网络，并通过受管 LAN 路由访问局域网 NAS。设备、Android 版本、ZeroTier 网络配置和底层 UDP 连通性会影响实际结果；这项验证不代表所有环境均受支持。
 
 > Lunavane 是独立项目，与 ZeroTier, Inc. 无隶属、赞助或官方支持关系。ZeroTier 名称及相关商标归其各自所有者所有。
 
@@ -37,7 +37,7 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 ### 工具链
 
 - JDK 17。
-- Android SDK Platform 36；最低支持 Android 8.0 / API 26，目标 SDK 为 API 35。
+- Android SDK Platform 36、Build Tools `36.0.0`；最低支持 Android 8.0 / API 26，目标 SDK 为 API 35。
 - Android Gradle Plugin `8.13.2` 和 Kotlin 插件 `2.2.20`。
 - Android NDK `28.0.13004108`。
 - CMake `3.22.1`。
@@ -72,7 +72,11 @@ app/build/outputs/apk/debug/app-debug.apk
 ./gradlew --no-daemon :app:installDebug
 ```
 
-Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。当前仓库不提供签名 Release APK；Debug 构建用于开发和设备验证。
+Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。面向 `main` 的 Pull Request 和 `main` 的推送会触发 [Android CI](.github/workflows/android-ci.yml)，运行 JVM 单元测试、Android Lint 和 Debug 构建；可从运行页面的 Artifacts 下载调试 APK。这些任务不需要正式签名密钥。
+
+### 获取正式版
+
+正式版发布到 [GitHub Releases](https://github.com/100pangci/Lunavane/releases)。在手机上直接安装请下载 `Lunavane-vX.Y.Z.apk`；同名 AAB 是供应用商店提交的包，不可直接安装。在下载目录用 `sha256sum Lunavane-vX.Y.Z.apk` 计算校验值，与 `SHA256SUMS` 中对应的一行比较。维护者的首次签名配置、发版步骤和证书验证方法见 [Android 发布手册](docs/android-release.md)。
 
 ### 运行与连接
 
@@ -198,7 +202,7 @@ adb logcat -s ZeroTierNova
 
 ## 已知限制
 
-- 目前以 Debug 构建和实际设备验证为主；已有本地 JVM 单元测试，但尚未提供签名 Release 包、Android 仪器测试或端到端自动化测试，也未声明对不同设备/网络组合的完整兼容性。
+- CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
 - 本次 Material 3 界面重构已通过构建、JVM 单元测试和 Android Lint，但尚未在真机上执行视觉、触控和系统返回手势验收；小屏、横屏、大字体、手势导航和不同厂商系统上的最终表现仍需设备验证。
 - 已验证环境不代表 IPv6、所有 Android 厂商系统、所有网络或所有 ZeroTier 拓扑均已验证。
 - 应用同一时间只支持一个活动网络；多个网络配置可保存并快速串行切换，但不支持多网络同时在线。

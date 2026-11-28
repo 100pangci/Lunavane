@@ -26,7 +26,7 @@ Use the Gradle wrapper from the repository root. The documented toolchain is JDK
 ./gradlew --no-daemon :app:connectedDebugAndroidTest
 ```
 
-Local JVM unit tests live under `app/src/test/java/nova/lunavane/` (network recovery/policy, session gating, Peer parsing, Moon persistence, and UI state mapping). There are no instrumented test sources; the `connectedDebugAndroidTest` command applies only when such a test is added. Use the single-test filter above to run one class. Debug APK output is `app/build/outputs/apk/debug/app-debug.apk`; the project currently documents no signed Release package.
+Local JVM unit tests live under `app/src/test/java/nova/lunavane/` (network recovery/policy, session gating, Peer parsing, Moon persistence, and UI state mapping). There are no instrumented test sources; the `connectedDebugAndroidTest` command applies only when such a test is added. Use the single-test filter above to run one class. Debug APK output is `app/build/outputs/apk/debug/app-debug.apk`. For signed APK/AAB builds, the required environment variables and the tag-based release process are documented in `docs/android-release.md`.
 
 ## Architecture
 

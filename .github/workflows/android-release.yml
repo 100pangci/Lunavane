@@ -1,0 +1,121 @@
+name: Android Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    name: Build and verify signed release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: android-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag and source commit
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Release tags must use vX.Y.Z with no leading zeros.' >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo 'Release commits must be reachable from origin/main.' >&2
+            exit 1
+          }
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')" = "$GITHUB_REF_NAME"
+      - uses: ./.github/actions/setup-android
+        with:
+          cache-disabled: 'true'
+      - name: Run unit tests and lint
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease
+      - name: Build signed APK and Android App Bundle
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.LUNAVANE_RELEASE_KEYSTORE_BASE64 }}
+          LUNAVANE_RELEASE_STORE_PASSWORD: ${{ secrets.LUNAVANE_RELEASE_STORE_PASSWORD }}
+          LUNAVANE_RELEASE_KEY_ALIAS: ${{ vars.LUNAVANE_RELEASE_KEY_ALIAS }}
+          LUNAVANE_RELEASE_KEY_PASSWORD: ${{ secrets.LUNAVANE_RELEASE_KEY_PASSWORD }}
+        run: |
+          : "${RELEASE_KEYSTORE_BASE64:?Configure the release environment secrets first}"
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/lunavane-release.XXXXXX")"
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          test -s "$keystore"
+          unset RELEASE_KEYSTORE_BASE64
+          LUNAVANE_RELEASE_STORE_FILE="$keystore" ./gradlew --no-daemon --no-build-cache --no-configuration-cache :app:assembleRelease :app:bundleRelease
+      - name: Verify and stage release assets
+        env:
+          LUNAVANE_RELEASE_CERT_SHA256: ${{ vars.LUNAVANE_RELEASE_CERT_SHA256 }}
+        run: |
+          mkdir release-assets
+          apk="Lunavane-$GITHUB_REF_NAME.apk"
+          aab="Lunavane-$GITHUB_REF_NAME.aab"
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/$apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release-assets/$aab"
+          python3 -I scripts/verify-release.py "release-assets/$apk" "release-assets/$aab" "${GITHUB_REF_NAME#v}" "$(git rev-list --count HEAD)"
+          (cd release-assets && sha256sum "$apk" "$aab" > SHA256SUMS)
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lunavane-release
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lunavane-release
+          path: release-assets
+      - name: Check version order and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export LC_ALL=C
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          version_code="$(git rev-list --count HEAD)"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          while IFS= read -r tag; do
+            if [[ "$tag" == "$GITHUB_REF_NAME" ]]; then
+              echo "Release $tag already exists; refusing to replace its assets." >&2
+              exit 1
+            fi
+            [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || continue
+            previous_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+            previous_code="$(git rev-list --count "$previous_commit")"
+            if (( version_code <= previous_code )) || [[ "$(printf '%s\n' "$tag" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]]; then
+              echo "Release name and Android versionCode must both increase from $tag." >&2
+              exit 1
+            fi
+          done <<< "$tags"
+          (cd release-assets && sha256sum --check SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Lunavane $GITHUB_REF_NAME" \
+            "release-assets/Lunavane-$GITHUB_REF_NAME.apk" \
+            "release-assets/Lunavane-$GITHUB_REF_NAME.aab" \
+            release-assets/SHA256SUMS THIRD_PARTY_NOTICES.md
