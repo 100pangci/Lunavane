@@ -13,6 +13,9 @@ add_library(zerotiernova SHARED
 target_compile_features(zerotiernova PRIVATE cxx_std_17)
 target_compile_options(zerotiernova PRIVATE -O2 -fPIC -DNDEBUG)
 target_compile_definitions(zerotiernova PRIVATE OMIT_JSON_SUPPORT)
+# Lunavane: avoid detached local-frame callbacks in Switch.cpp. The Kotlin
+# onVirtualFrame handler only updates per-port state and enqueues bounded work.
+target_compile_definitions(zerotiernova PRIVATE LUNAVANE_SYNC_LOCAL_FRAME)
 target_include_directories(zerotiernova PUBLIC
     ${ZT_ROOT}
     ${ZT_ROOT}/include

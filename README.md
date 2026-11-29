@@ -1,6 +1,6 @@
 # Lunavane
 
-Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier One Core 1.16.2、Android `VpnService`、Kotlin、Jetpack Compose 和 JNI/C++。它会把 Core 下发的网络配置应用到系统 TUN，并在应用数据路径中转发虚拟网络数据包。
+Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier One Core 1.16.2、Android `VpnService`、Kotlin、Jetpack Compose 和 JNI/C++。它可以保存多个网络，在同一个 ZeroTier Core 和一个统一系统 TUN 中同时加入多个已启用网络，并把统一计算后的地址、路由、DNS profile 和 MTU 应用到该 TUN。
 
 项目仍在开发中。维护者已在一台 Android 真机上验证加入 ZeroTier 网络，并通过受管 LAN 路由访问局域网 NAS。设备、Android 版本、ZeroTier 网络配置和底层 UDP 连通性会影响实际结果；这项验证不代表所有环境均受支持。
 
@@ -8,16 +8,18 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 
 ## 功能
 
-- 使用官方 ZeroTier Core 加入网络并接收控制器下发的网络配置。
-- 通过 Android `VpnService` 建立 TUN，应用虚拟地址、受管路由、DNS 和 MTU。
-- 在 TUN 与 ZeroTier Core 之间转发 IPv4/IPv6 包；应用侧处理 IPv4 ARP 和 IPv6 NDP 邻居发现，并缓存邻居解析期间的待发包。
-- 通过 Android `ConnectivityManager` 观察所有非 VPN 的 Wi-Fi、蜂窝和以太网候选，先比较 validated 和 Internet 状态，再按链路类型选择；跨类型的同等候选保留当前网络，同类型的同等候选优先较新出现的网络，以支持双卡运营商切换。检测到所选底层网络变化或当前承载网络丢失时，会重建 ZeroTier Core 与 VPN TUN 会话；UDP socket 绑定失败时依次尝试其他候选，并按 1/2/4/8/16/30 秒有限退避恢复。
+- 使用官方 ZeroTier Core 加入网络并接收控制器下发的网络配置；可保存多个网络，并分别启用或禁用。同一会话内，多个已启用网络共享一个 Core 和一个统一 TUN，每个网络独立 Join/Leave。
+- 通过 Android `VpnService` 建立一个统一 TUN，将已启用且已授权网络的虚拟地址、受管路由、DNS 和 MTU 纳入统一计划；单个网络失败或离开不会关闭其他健康网络。
+- 在 TUN 与 ZeroTier Core 之间转发 IPv4/IPv6 包；应用侧按网络隔离 ARP、IPv6 NDP、组播订阅和邻居解析期间的待发包，并按网络配置世代校验数据路径。
+- 对合并后的地址和路由执行全局最长前缀匹配（LPM）。相同前缀必须由用户选择网络或禁用；未解决或禁用的路由不安装，且不以更宽的 VPN 路由替代。路由获胜网络必须拥有数据包的精确源地址，不自动改写源地址、不做 NAT、不跨网络转发；不同长度的前缀重叠只作为提示，重复地址只应用被选择/获胜网络的一项。
+- 统一 TUN 只使用一个 DNS profile；DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个可用 DNS profile 时选择一个或禁用。TUN MTU 取已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，应用不会静默提升 MTU，而是抑制 IPv6 地址、路由和 DNS。该限制记录在 [多网络路由契约](docs/multi-network-routing.md) 和设备验收清单中。
+- 通过 Android `ConnectivityManager` 观察所有非 VPN 的 Wi-Fi、蜂窝和以太网候选，先比较 validated 和 Internet 状态，再按链路类型选择；跨类型的同等候选保留当前网络，同类型的同等候选优先较新出现的网络，以支持双卡运营商切换。检测到所选底层网络变化或当前承载网络丢失时，会重建 ZeroTier Core 与 VPN TUN 会话，并按当前启用集合恢复 Join 和 Moon；UDP socket 绑定失败时依次尝试其他候选，并按 1/2/4/8/16/30 秒有限退避恢复。
 - 每个隧道会话使用 session generation 和 Core handle 校验回调与异步任务；旧会话的数据包、配置和回调不会写入新会话。
-- 对发往 Core 和写往 TUN 的数据包执行数量与字节数上限，过载时丢弃新数据包而不是无限排队。
-- 支持 Moon Orbit/Deorbit 请求；Moon world ID 和 seed 节点地址保存在应用本地。界面分别显示 Orbit 请求是否被接受、seed 节点是否在 Peer 列表中可见，以及“Moon 定义状态待确认”，不会仅凭 Peer 角色或可见性宣称 Moon 定义已验证。
-- 定时通过 Native worker 只读查询 Core Peer 列表，显示 Peer 地址、角色、版本、延迟和路径；查询在 Native worker 上串行执行，并释放 Core 返回的查询结果。
-- 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮执行连接或断开，仅显示网络名、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、网络配置和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态和事件日志。设置入口位于首页右上角。
-- 连接状态由节点、虚拟网络、恢复阶段和错误状态共同推导，区分未连接、连接中、等待授权、已连接、切换网络、恢复中、恢复失败和连接错误；仅在虚拟网络已授权且恢复阶段就绪时显示“已连接”，不会只凭 VPN 隧道存在就宣称连接成功。
+- 对每个网络以及全局的发往 Core、写往 TUN 的数据包执行数量与字节数上限，过载时丢弃新数据包而不是无限排队。
+- 支持 Moon Orbit/Deorbit 请求；Moon world ID 和 seed 节点地址保存在应用本地。Moon 是节点级设置，不按网络复制。界面分别显示 Orbit 请求是否被接受、seed 节点是否在 Peer 列表中可见，以及“Moon 定义状态待确认”，不会仅凭 Peer 角色或可见性宣称 Moon 定义已验证。
+- 定时通过 Native worker 只读查询 Core Peer 列表，显示 Peer 地址、角色、版本、延迟和路径；查询在 Native worker 上串行执行，并释放 Core 返回的查询结果。Peer 信息是节点级的，不证明某个 Peer 属于某一网络。
+- 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、启用/禁用成员关系、逐网络配置、路由规则和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角。
+- 连接状态由节点、各虚拟网络、恢复阶段和错误状态共同推导，区分未连接、连接中、等待授权、已连接、切换网络、恢复中、恢复失败和连接错误；仅在至少一个网络已授权、实际安装且恢复阶段就绪时把该网络计为已连接，不会只凭 VPN 隧道存在就宣称连接成功。
 - 支持跟随系统、浅色和深色外观，以及 Android 12 及以上的动态取色；可关闭动态取色回退到内置品牌配色。界面提供英文和简体中文，界面文案均由 Android 字符串资源提供（LEAF/MOON/PLANET 等协议角色名和原始诊断数据除外）。
 - 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供外观、动态取色、版本、项目说明、GitHub 仓库和第三方开源许可入口。
 - 提供自适应 Android 启动器图标。
@@ -81,16 +83,18 @@ Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。面向 `main` �
 ### 运行与连接
 
 1. 安装并打开 Lunavane。首次使用时，首页会显示添加网络入口。
-2. 在 **网络** 页输入 16 位十六进制 Network ID，可填写自定义名称，然后点 **添加网络** 保存。保存不会自动建立 VPN；Network ID 会统一转为小写，重复 ID 会被拒绝。
-3. 网络卡片会分别标出当前选择和实际活动连接。可从卡片菜单编辑名称、调整顺序或删除；删除活动网络时，应用会先停止会话并等待 Core、TUN 和 UDP socket 清理完成，再删除本地记录。节点身份和 Moon 设置会保留。
-4. 选中网络后，点击首页电源按钮连接。首次连接时，Android 13 及以上会请求通知权限，随后显示 Android 系统 VPN 授权界面。拒绝通知权限不会阻止连接；拒绝 VPN 授权时首页会提示重试。
-5. 若需要控制器审批，请在 ZeroTier 网络控制器中授权节点。未收到配置时首页会显示“等待授权”。收到有效配置后，首页显示网络名、虚拟地址、Peer 数量、底层网络和恢复状态；**网络** 页显示分配的 IPv4/IPv6、实际应用路由、DNS 和 Peer 列表。
-6. 点击首页网络名称可打开快速选择面板。未连接时选择另一网络只更改当前选择；已连接时选择其他网络会明确提供 **切换并连接**。切换会先完整停止旧会话，再加入目标网络；失败时显示错误，用户可重试或选择其他网络。
-7. 点击首页电源按钮可断开当前连接；网络卡片也提供断开操作。
+2. 在 **网络** 页输入 16 位十六进制 Network ID，可填写自定义名称，然后点 **添加网络** 保存。保存不会自动建立 VPN；Network ID 会统一转为小写，重复 ID 会被拒绝。可以继续添加多个网络。
+3. 网络卡片会分别标出“选中”“已启用”“已加入/已授权”和实际活动连接。选中项只是首页展示和快捷操作偏好；启用集合决定会话要加入哪些网络。升级时旧版选中的网络会一次性迁入启用集合，之后禁用不会在重启时被自动重新启用。可从卡片菜单编辑名称、调整顺序或删除。
+4. 对需要参与会话的网络启用后，点击首页电源按钮连接整个会话。首次连接时，Android 13 及以上会请求通知权限，随后显示 Android 系统 VPN 授权界面。拒绝通知权限不会阻止连接；拒绝 VPN 授权时首页会提示重试。
+5. 若需要控制器审批，请在 ZeroTier 网络控制器中授权节点。未收到配置的网络显示“等待授权”；其他已授权网络仍可继续工作。收到有效配置后，首页显示目标/已连接网络摘要，**网络** 页分别显示每个网络的 IPv4/IPv6、实际安装路由、DNS、错误和 Peer 列表。
+6. 相同前缀被多个网络提供时需要路由规则：选择其中一个网络，或显式禁用。未解决或禁用的路由不会安装，也不会用更宽的 VPN 路由替代。规则按网络 ID 保存；删除网络会清除该网络的启用项和关联路由选择。
+7. 禁用某个网络只会让该网络 Leave，其他网络继续运行；重新启用只 Join 该网络。删除已加入网络时，应用会先等待该网络的 Core/TUN 上下文清理，再删除本地记录；删除最后一个目标网络时才会停止整个会话。
+8. 点击首页电源按钮可断开整个会话；网络卡片用于逐网络启用/禁用和离开。
+9. 物理 Wi-Fi/蜂窝网络变化会完整重建 Core、统一 TUN 和 UDP socket，并按当前启用集合恢复 Join 和 Moon，期间所有网络会短暂中断。
 
-应用同一时间只维护一个活动 ZeroTier 网络。ZeroTier 节点身份保存在 Core 状态目录中，因此切换网络不会更换 Node ID。应用重新打开后会恢复网络列表和上次选择，但不会自动启动 VPN。升级时，旧版偏好设置中的单个 Network ID 会以幂等方式迁移为已保存配置；旧偏好设置项和 Identity、Moon、主题等数据不会被迁移过程删除。
+应用可以同时维护多个已启用网络，但只有一个 ZeroTier Core 和一个统一 TUN。ZeroTier 节点身份保存在 Core 状态目录中，多网络和物理网络重建不会更换 Node ID。应用重新打开后会恢复网络列表、启用集合和路由规则，但不会自动启动 VPN 或自动 Join 网络。升级时，旧版偏好设置中的单个 Network ID 会以幂等方式迁移为已保存配置，并一次性加入启用集合；旧偏好设置项和 Identity、Moon、主题等数据不会被迁移过程删除。
 
-VPN 授权通过 Android 系统界面完成。隧道由 Android 前台服务运行；应用会等待 Core 返回真实网络配置和授权状态后再建立 TUN。首页不会仅凭服务运行状态显示“已连接”。
+VPN 授权通过 Android 系统界面完成。隧道由 Android 前台服务运行；应用会等待 Core 返回真实网络配置和授权状态后再应用该网络的配置。首页不会仅凭服务运行状态显示“已连接”。统一 TUN 下的源地址选择和 DNS 隔离不由 Android 保证，详见 [多网络路由契约](docs/multi-network-routing.md)。
 
 ### 配置 Moon
 
@@ -114,24 +118,31 @@ Deorbit 后应用会检查 Core 状态目录中的 Moon 文件是否已移除；
 Android 应用流量
         │
         ▼
-Android VPN TUN ── IPv4/IPv6 包 ── Lunavane ── ZeroTier Core
-                                                │
-                                                ▼
-                                       受保护的 UDP socket
-                                                │
-                                                ▼
-                                         Android 底层网络
+统一 Android VPN TUN
+        │  全局 LPM + 源地址归属检查
+        ▼
+ZeroTier Core（多网络 Join/Leave，按网络端口）
+        │
+        ▼
+受保护的 UDP socket
+        │
+        ▼
+Android 底层网络
 ```
 
-- Core 提供虚拟地址、路由、DNS、MTU 和组播配置；应用将适用配置安装到 Android VPN Builder。
-- TUN 出站包由服务转换为 ZeroTier 虚拟帧。邻居解析由应用处理；解析期间的 IPv4/IPv6 包进入有界队列。
+- Core 为每个网络提供虚拟地址、路由、DNS、MTU 和组播配置；应用只把已启用且已授权网络的配置纳入统一 TUN。网络成员关系、Core 加入状态和 Android 实际安装状态分别维护。
+- 路由按目标地址做全局最长前缀匹配。相同前缀必须由路由规则选择网络或禁用；未解决或禁用的前缀不安装，也不用更宽的 VPN 路由替代。不同长度的前缀重叠只作为提示（advisory）。
+- 路由获胜网络必须拥有数据包的精确源地址；源地址不属于该网络时丢弃，不改写源地址、不做 NAT、不跨网络转发。这是统一 TUN 下防止跨网泄漏的应用侧约束。
+- 相同地址被多个网络分配时，只应用被选择/获胜网络的地址；未选中的重复地址不应用。
+- 统一 TUN 只使用一个 DNS profile。DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由；多个可用 profile 时选择一个或禁用。TUN MTU 取所有已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，则抑制 IPv6 地址、路由和 DNS，不静默提升 MTU。完整规则见 [多网络路由契约](docs/multi-network-routing.md)。
+- TUN 出站包先经过路由和各网络配置世代校验，再交给对应网络的端口层处理 ARP/NDP 和虚拟帧；入站虚拟帧按 network ID 和配置世代交给对应网络上下文。邻居解析期间的 IPv4/IPv6 包进入有界队列。
 - Core 回调负责 UDP 数据报、虚拟帧和网络配置。Native worker 按 Core 返回的 deadline 运行后台任务；UDP 收发使用非阻塞 `DatagramChannel`，发送结果会返回给 Core，不会在 Native worker 上执行阻塞式 socket 发送。
-- 网络配置回调在独立串行 executor 上建立/替换 TUN，并把实际结果同步返回 Core；回调期间 Native worker 会等待，但 `VpnService.Builder.establish()` 与通知 Binder 调用由独立线程执行。节点事件则入队到串行 core executor，避免回调直接执行通知操作。
-- 物理网络切换或当前承载网络丢失时，服务会按会话顺序停止并重新创建 Core、TUN 和受保护 UDP socket；节点身份保存在 Core 状态目录中，Network ID 和 Moon 请求从本地偏好设置恢复。
-- 停机流程按会话串行化：旧会话的 stop 不会销毁新会话刚建立的 Core handle，TUN、socket 和邻居队列也按会话清理。
+- 网络配置回调携带 Network ID 和配置世代，只同步返回配置是否被应用接收，不等待 Android TUN 安装。独立串行执行器合并短时间内的连续更新；只有 Android 地址、路由、DNS 或 MTU 实际变化时才替换健康的统一 TUN。应用分别记录 Core 配置和 Android 实际应用结果。
+- 物理网络切换或当前承载网络丢失时，服务会按会话顺序停止并重新创建 Core、统一 TUN 和受保护 UDP socket；节点身份保存在 Core 状态目录中，当前启用集合、路由规则和 Moon 请求从本地偏好设置恢复并重新 Join。
+- 停机流程按会话串行化：旧会话的 stop 不会销毁新会话刚建立的 Core handle，TUN、socket、逐网络上下文和邻居队列也按会话清理。单个网络 Leave 只清理该网络上下文，最后一个目标网络离开后才停止会话。
 - UDP socket 先由 `VpnService.protect()` 排除在 VPN 路由之外，再尝试显式绑定到选中的物理 `Network`；若 Android 以 `IOException` 拒绝网络绑定，服务保留已保护的 socket 并回退到系统默认物理路由，同时在 **诊断** 页记录。若绑定成功后的发送仍返回 “Network is unreachable”（该网络路由尚未可用），服务也会切换到一个未绑定网络、但仍受 `protect()` 保护的 socket，通过默认物理路由继续发送，并在冷却时间后才重新尝试绑定首选网络。Socket 创建、`protect()` 或本地端口绑定失败仍进入有限退避。服务通过 `VpnService.setUnderlyingNetworks()` 同步当前选定的底层网络。
-- 每个虚拟帧和 TUN 写入任务都携带会话 generation 与 Core handle；任务在入队前和执行时都会校验，避免旧会话写穿新 TUN 或新 Core。
-- 访问远端 LAN 时，ZeroTier 网络需要包含目标 LAN 前缀的受管路由；网关节点还必须能转发流量，并有可用的返回路径。**网络** 页显示当前实际应用的路由，可用于确认 Android 收到了哪些目标前缀。
+- 每个虚拟帧和 TUN 写入任务都携带会话 generation、Core handle、network ID、配置世代和安装视图；任务在入队前和执行时都会校验，避免旧会话或旧配置写穿新 TUN、新 Core 或另一网络。
+- 访问远端 LAN 时，ZeroTier 网络需要包含目标 LAN 前缀的受管路由；网关节点还必须能转发流量，并有可用的返回路径。**网络** 页显示每个网络实际安装的地址/路由和未解决的路由冲突，可用于确认 Android 收到了哪些目标前缀。
 
 ## 权限与隐私
 
@@ -143,22 +154,29 @@ Manifest 声明的权限：
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
-应用不申请存储权限。节点身份和 Core 状态保存在应用私有目录 `files/zerotier`；已保存网络、当前选择和 Moon 请求保存在应用私有偏好设置中。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或诊断日志，也没有内置遥测上传流程。
+应用不申请存储权限。节点身份和 Core 状态保存在应用私有目录 `files/zerotier`；已保存网络、当前选择、启用集合、路由规则和 Moon 请求保存在应用私有偏好设置中。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或诊断日志，也没有内置遥测上传流程。
 
 首页、网络页、诊断页和截图可能显示 ZeroTier 节点地址、虚拟地址及受管路由等信息；诊断日志会记录运行状态、网络状态和部分下一跳 IP。若在 Issue 或公开讨论中分享日志或截图，请遮盖网络 ID、节点地址、局域网/虚拟地址及其他可识别信息。不要分享身份目录或任何私钥。
 
 ## 故障排查
 
-- **一直等待网络配置**：确认网络 ID 正确、节点已在控制器中授权，并检查设备是否能访问互联网及 ZeroTier 上游节点。
+- **一直等待网络配置**：确认网络 ID 正确且该网络已启用、节点已在控制器中授权，并检查设备是否能访问互联网及 ZeroTier 上游节点。某个网络等待授权时，其他已授权网络仍可继续工作。
+- **多网络中只有一个网络不可用**：在 **网络** 页查看该网络的启用状态、加入/授权状态和错误；禁用并重新启用该网络只会影响它自己的 Join/Leave，不会停止其他网络。
 - **VPN 已启动但没有虚拟地址或路由**：VPN 系统授权本身不会分配网络配置；检查控制器是否已授权节点并为该网络配置地址和路由。
+- **路由冲突、未解决或已禁用**：**网络** 页会显示路由规则和冲突。相同前缀必须选择网络或显式禁用；未解决或禁用的前缀不会安装，也不会回退到更宽的 VPN 路由。
+- **跨网络访问目标被丢弃**：统一 TUN 下，数据包的源地址必须属于路由获胜网络；源地址不匹配会被丢弃并记录诊断，应用不会改写源地址或改走其他网络。请使用正确网络的源地址。
 - **能访问虚拟网段但不能访问远端 LAN**：检查 **网络** 页的路由列表是否有目标 LAN 前缀及下一跳，并确认远端网关转发和返回路由有效。
+- **多网络 DNS 不解析**：统一 TUN 只使用一个可路由的 DNS profile；DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个可用 profile 时选择一个或禁用 DNS。
+- **IPv6 或大包异常**：统一 TUN 的 MTU 取已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，应用不会静默提升，而是抑制 IPv6 地址、路由和 DNS，此时 IPv6 不可用，IPv4（如有）仍可工作。限制说明见 [多网络路由契约](docs/multi-network-routing.md)。
 - **网络切换后暂时离线**：首页的“恢复阶段”和 **诊断** 页会显示当前恢复状态。短暂等待退避重试；若显示恢复失败（Recovery exhausted），切换一次物理网络或重新连接后会重新开始候选选择。打开 **诊断** 页查看 UDP socket、Peer 刷新和邻居解析事件。
 - **有物理网络但 UDP socket 创建失败**：查看 **诊断** 页中的 socket 错误。如果系统拒绝 `Network.bindSocket()`，或绑定后仍报 “Network is unreachable”，应用会记录原因并使用已由 `VpnService.protect()` 排除在 VPN 路由之外的默认物理路由继续发送；若 socket 创建、VPN protect 或本地端口绑定失败，则继续有限退避重试。
 - **需要提交诊断**：在 **诊断** 页选择并复制必要信息，或截取相关区域，并先遮盖前述地址和 ID。应用不会自动导出或上传诊断内容。
 
-## 真机验收建议
+## 多网络真机验收建议
 
-以下步骤用于验证本版本的网络恢复、连接状态和界面，尚未由本次改动在真机上执行：
+本地验证：140 项 JVM 单元测试通过，Android Lint 无错误，Debug APK 构建成功。真机和模拟器均未执行多网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
+
+快速验收：
 
 1. 连接设备并安装 Debug APK：
 
@@ -167,14 +185,15 @@ Manifest 声明的权限：
    ./gradlew --no-daemon :app:installDebug
    ```
 
-2. 连接一个已授权的 ZeroTier 网络，确认首页显示已连接、虚拟地址和 Peer 数量；**网络** 页显示实际应用的路由和 Peer 列表，点击 Peer 可查看角色、延迟和路径。
-3. Wi-Fi 与蜂窝网络交替切换 10 次，每次记录首页的“底层网络”“恢复阶段”和 **诊断** 页中的 UDP socket 事件。若设备支持双 SIM，再把默认移动数据卡在运营商 A、B 之间来回切换 10 次；确认隧道会显示重新连接，`Protected ZeroTier UDP socket bound to ...` 的 Network 标识随运营商改变，恢复阶段回到就绪，节点地址保持不变且网络地址/路由重新应用。
-4. 切换到没有 Internet 的本地 Wi-Fi，确认应用仍能选择该物理网络并尝试建立 socket，而不是要求网络必须 validated。
-5. 关闭再打开 Wi-Fi，或在系统设置中临时禁用当前网络，确认首页在“等待物理网络”和恢复后的已连接状态之间切换。
-6. 断开并重新连接同一网络，确认 **网络** 页的节点地址保持不变（节点身份持久化）。
-7. 在 **Moon** 页 Orbit 一个 Moon，确认页面同时显示 Orbit 请求状态、每个 seed 的 Peer 可见性和“Moon 定义状态待确认”。尝试 Deorbit，观察文件移除失败时是否保留本地记录。
-8. 在设置中切换跟随系统/浅色/深色，关闭和开启动态取色（Android 12+），确认界面即时更新并在重新打开应用后保留；切换系统语言为简体中文/英文，确认界面文案完整。
-9. 让设备休眠数分钟后唤醒，确认服务恢复且 TUN/UDP 不重复建立。
+2. 用同包名的 v0.9.0 覆盖升级，确认保存网络、节点 ID、Moon 和外观保留，旧选中网络只迁入启用集合一次；重启后不自动连接。
+3. 启用两个已授权网络，确认只创建一个 Core/统一 TUN，两个网络独立 Join/Leave；禁用其中一个不影响另一个。
+4. 用不同长度前缀验证全局 LPM；用相同前缀验证“选择网络/禁用”，确认未解决或禁用路由不安装且不向更宽 VPN 路由回退。
+5. 用非获胜网络的源地址访问目标，确认被丢弃且不改写源地址、不跨网转发。
+6. 验证单 DNS profile 必须可路由，多个 eligible 时选择或禁用；验证 MTU 取最小值及 IPv6 低于 1280 的限制。
+7. Wi-Fi/蜂窝/双卡切换 10 次，确认 Core、TUN、UDP 完整重建后恢复当前启用集合和 Moon，节点地址不变。
+8. 在 **Moon** 页验证 Orbit/Deorbit、seed 可见性和“Moon 定义状态待确认”三者独立。
+9. 检查简中/英文、浅色/深色、动态取色、大字体、横屏、小屏和无障碍描述。
+10. 让设备休眠数分钟后唤醒，确认服务恢复且 TUN/UDP 不重复建立。
 
 调试 Native 侧事件时可观察：
 
@@ -187,25 +206,33 @@ adb logcat -s ZeroTierNova
 ## 开发结构
 
 - `app/src/main/java/nova/lunavane/MainActivity.kt`：Compose 入口、VPN 授权与连接/断开动作串行化、外观偏好持久化。
-- `app/src/main/java/nova/lunavane/NetworkProfiles.kt` 与 `NetworkProfileStore.kt`：已保存网络的校验、排序、迁移及本地持久化。
-- `app/src/main/java/nova/lunavane/TunnelState.kt`：可观察的 UI 状态，以及节点、虚拟网络、恢复阶段、Peer、DNS、Moon 操作结果等只读字段。
-- `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、UDP socket、TUN 转发、邻居解析、网络切换和 Peer 刷新。
+- `app/src/main/java/nova/lunavane/NetworkProfiles.kt` 与 `NetworkProfileStore.kt`：已保存网络的校验、排序、迁移、启用集合和路由规则及本地持久化；旧版选中网络只迁入启用集合一次，写入失败时保留旧数据。
+- `app/src/main/java/nova/lunavane/TunnelState.kt`：可观察的 UI 状态，以及节点、多网络摘要、恢复阶段、Peer、DNS、MTU、Moon 操作结果等只读字段。
+- `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、单一 Core/统一 TUN、逐网络 Join/Leave、UDP socket、TUN 转发、邻居解析、物理网络切换和 Peer 刷新。
+- `app/src/main/java/nova/lunavane/vpn/NetworkContext.kt`、`NetworkMembership.kt`、`NetworkPort.kt`：网络会话上下文、配置世代、成员关系差异和逐网络端口。
+- `app/src/main/java/nova/lunavane/vpn/MultiNetworkRouting.kt`：地址族、全局 LPM、相同前缀冲突、源地址归属、DNS profile 和统一 TUN MTU 的纯逻辑决策。
 - `app/src/main/java/nova/lunavane/vpn/`：会话校验、UDP 发送结果、有界包预算、网络候选与切换策略、恢复策略/调度和 Peer 行解析等可测试逻辑。
 - `app/src/main/java/nova/lunavane/core/`：JNI 声明和 Native 回调接口。
-- `app/src/main/cpp/NativeBridge.cpp`：官方 ZeroTier C API 桥接、状态文件持久化、Peer 查询和串行 worker。
+- `app/src/main/cpp/NativeBridge.cpp`：官方 ZeroTier C API 桥接、状态文件持久化、Peer 查询和串行 worker；网络配置 JSON 与 JNI 回调需与 Kotlin 侧保持同步。
 - `app/src/main/cpp/zerotier/`：固定版本 ZeroTier Core 源码及其依赖。
 - `app/src/main/java/nova/lunavane/ui/`：四页 Compose 界面、Material 3 主题、连接状态映射、输入校验和通用组件；`ui/components/` 放置电源按钮、品牌标记、路径卡片等复用组件。
 - `app/src/main/res/values/`、`app/src/main/res/values-night/` 与 `app/src/main/res/values-zh-rCN/`：英文和简体中文文案，以及日间/夜间启动主题与颜色。
-- `app/src/test/java/nova/lunavane/vpn/`：本地 JVM 单元测试，覆盖会话校验、发送结果、恢复策略和调度、候选选择、包预算和 Peer 解析。
+- `app/src/test/java/nova/lunavane/vpn/`：本地 JVM 单元测试，覆盖会话校验、发送结果、恢复策略和调度、候选选择、包预算、Peer 解析、多网络路由决策、网络成员关系和网络端口。
 - `app/src/test/java/nova/lunavane/ui/`：连接状态推导、输入校验和 Moon 分组的本地单元测试。
-- `app/src/test/java/nova/lunavane/NetworkProfilesTest.kt`：网络列表迁移、去重、重命名、选择、删除、排序和最近使用状态。
+- `app/src/test/java/nova/lunavane/NetworkProfilesTest.kt`：网络列表迁移、去重、重命名、选择、删除、排序、最近使用、启用集合和路由规则状态。
+- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md` 与 `docs/multi-network-device-testing.md`：多网络架构审计、路由契约和设备验收清单。
+- `docs/v0.10.0-release-notes.md`：v0.10.0 多网络发布说明草稿、升级兼容和验证状态。
 
 ## 已知限制
 
+- 多网络尚未执行设备验收，不能据 JVM、Lint 和构建结果确认 Wi-Fi/蜂窝与双 SIM 切换、覆盖升级或长时间高负载下的稳定性。
 - CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
-- 本次 Material 3 界面重构已通过构建、JVM 单元测试和 Android Lint，但尚未在真机上执行视觉、触控和系统返回手势验收；小屏、横屏、大字体、手势导航和不同厂商系统上的最终表现仍需设备验证。
 - 已验证环境不代表 IPv6、所有 Android 厂商系统、所有网络或所有 ZeroTier 拓扑均已验证。
-- 应用同一时间只支持一个活动网络；多个网络配置可保存并快速串行切换，但不支持多网络同时在线。
+- 多个网络共享一个 Core 和一个统一 TUN。单个物理底层网络异常会触发整个会话重建，期间所有网络短暂中断；网络之间不是故障隔离的独立隧道。
+- 相同前缀冲突必须由用户选择网络或显式禁用；未解决或禁用的路由不会安装，也不会回退到更宽的 VPN 路由。不同长度的前缀重叠只提供 advisory，最终可达性仍取决于 LPM、源地址归属、对端授权和远端网关。
+- 数据包的源地址必须属于路由获胜网络；不匹配的包会被丢弃并记录诊断，应用不会改写源地址、不做 NAT、不跨网络转发。
+- 统一 TUN 只使用一个 DNS profile，且 DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个 eligible profile 时只能选择一个或禁用；Android 不保证 DNS 按网络隔离，也不保证统一 TUN 下的源地址选择，因此 DNS 选择不是安全边界。
+- 统一 TUN 的 MTU 取所有已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，则抑制 IPv6 地址、路由和 DNS，不静默提升到 1280。
 - 界面不显示连接时长、传输速率或流量统计。应用目前没有可靠的本地统计数据源，因此不会用估算值或伪造值填充这些指标；Peer 延迟仅显示 Core 实际返回的字段。
 - 网络连通性依赖 Android 底层网络、ZeroTier 上游可达性、对端授权、受管路由和远端网关配置。网络策略阻止 UDP 时，应用不能保证连接可用。
 - Moon Orbit 请求被 Core 接受不代表 seed 已成功获取 Moon 定义；获取过程是异步的。Peer 列表也不提供指定 Moon world ID 的定义加载确认，因此界面不会把 seed 可见或 `MOON` 角色当作已验证。

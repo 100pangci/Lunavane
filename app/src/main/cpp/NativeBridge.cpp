@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "zerotier/include/ZeroTierOne.h"
@@ -48,6 +49,51 @@ std::string hexId(uint64_t id, unsigned int width)
     std::ostringstream out;
     out << std::hex << std::nouppercase << std::setw(width) << std::setfill('0') << id;
     return out.str();
+}
+
+// Produce ASCII JSON so NewStringUTF never receives untrusted, standard UTF-8
+// where JNI expects modified UTF-8. Supplementary characters use surrogate escapes.
+void appendJsonString(std::ostringstream& out, const char* value, size_t capacity)
+{
+    static const char hex[] = "0123456789abcdef";
+    const auto escape = [&](uint32_t ch) {
+        out << "\\u" << hex[(ch >> 12) & 15] << hex[(ch >> 8) & 15]
+            << hex[(ch >> 4) & 15] << hex[ch & 15];
+    };
+    out << '"';
+    for (size_t index = 0; index < capacity && value[index]; ++index) {
+        const unsigned char c = static_cast<unsigned char>(value[index]);
+        if (c == '"' || c == '\\') {
+            out << '\\' << static_cast<char>(c);
+        } else if (c >= 0x20 && c <= 0x7e) {
+            out << static_cast<char>(c);
+        } else if (c < 0x80) {
+            escape(c);
+        } else {
+            const size_t count = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+            bool valid = count != 0 && count <= capacity - index;
+            uint32_t codePoint = c & (0x7f >> count);
+            for (size_t offset = 1; valid && offset < count; ++offset) {
+                const unsigned char next = static_cast<unsigned char>(value[index + offset]);
+                valid = (next & 0xc0) == 0x80;
+                codePoint = (codePoint << 6) | (next & 0x3f);
+            }
+            if (!valid || (count == 3 && codePoint < 0x800) || (count == 4 && codePoint < 0x10000) ||
+                (codePoint >= 0xd800 && codePoint <= 0xdfff) || codePoint > 0x10ffff) {
+                escape(0xfffd);
+                continue;
+            }
+            index += count - 1;
+            if (codePoint < 0x10000) {
+                escape(codePoint);
+            } else {
+                const uint32_t scalar = codePoint - 0x10000;
+                escape(0xd800 | (scalar >> 10));
+                escape(0xdc00 | (scalar & 0x3ff));
+            }
+        }
+    }
+    out << '"';
 }
 
 std::string statePath(int type, const uint64_t id[2])
@@ -116,12 +162,29 @@ public:
 
     int join(uint64_t nwid)
     {
-        return invoke([this, nwid] { return node_ ? ZT_Node_join(node_, nwid, nullptr, nullptr) : ZT_RESULT_FATAL_ERROR_INTERNAL; });
+        // The configuration revision is allocated by the Core's UP callback, not
+        // here. Joining an already joined network is a no-op (Core API contract),
+        // so it does not produce a new revision.
+        //
+        // A non-null network user pointer makes ZT_Node_leave emit the DESTROY
+        // configuration callback. The pointer value is never dereferenced by this
+        // bridge; Core only passes it back through the callback's nuptr argument.
+        return invoke([this, nwid] {
+            return node_ ? ZT_Node_join(node_, nwid, this, nullptr) : ZT_RESULT_FATAL_ERROR_INTERNAL;
+        });
     }
 
     int leave(uint64_t nwid)
     {
-        return invoke([this, nwid] { return node_ ? ZT_Node_leave(node_, nwid, nullptr, nullptr) : ZT_RESULT_FATAL_ERROR_INTERNAL; });
+        return invoke([this, nwid] {
+            if (!node_) return static_cast<int>(ZT_RESULT_FATAL_ERROR_INTERNAL);
+            const int result = ZT_Node_leave(node_, nwid, nullptr, nullptr);
+            // Keep the revision keyed to the network when the Core rejects the
+            // leave: the network can still exist, and its frames must stay valid.
+            // A successful leave removes the Core network and its cached config.
+            if (result == ZT_RESULT_OK) networkRevisions_.erase(nwid);
+            return result;
+        });
     }
 
     int orbit(uint64_t moonWorldId, uint64_t moonSeed)
@@ -156,13 +219,21 @@ public:
         });
     }
 
-    int processFrame(uint64_t nwid, uint64_t sourceMac, uint64_t destinationMac,
+    int processFrame(uint64_t nwid, uint64_t revision, uint64_t sourceMac, uint64_t destinationMac,
                      unsigned int etherType, unsigned int vlanId, const std::vector<uint8_t>& payload)
     {
-        return invoke([this, nwid, sourceMac, destinationMac, etherType, vlanId, payload] {
-            return node_ ? ZT_Node_processVirtualNetworkFrame(node_, nullptr, monotonicMillis(), nwid,
+        return invoke([this, nwid, revision, sourceMac, destinationMac, etherType, vlanId, payload] {
+            if (!node_) return static_cast<int>(ZT_RESULT_FATAL_ERROR_INTERNAL);
+            const auto current = networkRevisions_.find(nwid);
+            // A frame tagged with an obsolete configuration revision is dropped
+            // and reported as success: it belongs to a network configuration that
+            // has already been replaced or removed, and is not a transport error.
+            if (current == networkRevisions_.end() || current->second != revision) {
+                return static_cast<int>(ZT_RESULT_OK);
+            }
+            return static_cast<int>(ZT_Node_processVirtualNetworkFrame(node_, nullptr, monotonicMillis(), nwid,
                     sourceMac, destinationMac, etherType, vlanId, payload.data(),
-                    static_cast<unsigned int>(payload.size()), &nextDeadline_) : ZT_RESULT_FATAL_ERROR_INTERNAL;
+                    static_cast<unsigned int>(payload.size()), &nextDeadline_));
         });
     }
 
@@ -170,6 +241,13 @@ public:
     {
         return invoke([this, nwid, mac, adi] {
             return node_ ? ZT_Node_multicastSubscribe(node_, nullptr, nwid, mac, adi) : ZT_RESULT_FATAL_ERROR_INTERNAL;
+        });
+    }
+
+    int multicastUnsubscribe(uint64_t nwid, uint64_t mac, unsigned long adi)
+    {
+        return invoke([this, nwid, mac, adi] {
+            return node_ ? ZT_Node_multicastUnsubscribe(node_, nwid, mac, adi) : ZT_RESULT_FATAL_ERROR_INTERNAL;
         });
     }
 
@@ -202,6 +280,24 @@ private:
     std::string moonFilePath(uint64_t worldId) const
     {
         return stateDir_ + "/moons.d/" + hexId(worldId, 16) + ".moon";
+    }
+
+    // Configuration revisions are allocated and looked up on the Core worker
+    // thread only. UP/CONFIG_UPDATE callbacks run on that worker, and frame
+    // submissions are marshalled through invoke(). DOWN/DESTROY allocate no
+    // revision: they remove the keyed state and deliver revision 0.
+    uint64_t beginNetworkConfiguration(uint64_t nwid)
+    {
+        uint64_t revision = nextNetworkRevision_++;
+        if (revision == 0) revision = nextNetworkRevision_++;
+        networkRevisions_[nwid] = revision;
+        return revision;
+    }
+
+    uint64_t endNetworkConfiguration(uint64_t nwid)
+    {
+        networkRevisions_.erase(nwid);
+        return 0;
     }
 
     struct Task {
@@ -546,16 +642,22 @@ private:
                              ZT_VirtualNetworkConfigOperation operation, const ZT_VirtualNetworkConfig* config)
     {
         Bridge* bridge = self(user);
+        uint64_t revision = 0;
+        if (operation == ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_UP ||
+            operation == ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_CONFIG_UPDATE) {
+            if (config) revision = bridge->beginNetworkConfiguration(nwid);
+        } else if (operation == ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DOWN ||
+                   operation == ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DESTROY) {
+            // Removed before notifying Java so frames carrying the old revision
+            // are already stale. No revision is allocated for DOWN/DESTROY.
+            revision = bridge->endNetworkConfiguration(nwid);
+        }
         if (!config) return EINVAL;
         std::ostringstream json;
         json << "{\"networkId\":\"" << hexId(nwid, 16) << "\",\"status\":" << config->status
-             << ",\"name\":\"";
-        for (const char c : config->name) {
-            if (!c) break;
-            if (c == '\\' || c == '"') json << '\\';
-            if (static_cast<unsigned char>(c) >= 0x20) json << c;
-        }
-        json << "\",\"mac\":\"" << hexId(config->mac, 12) << "\",\"mtu\":" << config->mtu
+             << ",\"name\":";
+        appendJsonString(json, config->name, sizeof(config->name));
+        json << ",\"mac\":\"" << hexId(config->mac, 12) << "\",\"mtu\":" << config->mtu
              << ",\"addresses\":[";
         bool comma = false;
         for (unsigned int i = 0; i < config->assignedAddressCount; ++i) {
@@ -614,7 +716,9 @@ private:
             json << '"' << text << '"';
             comma = true;
         }
-        json << "],\"dnsDomain\":\"" << config->dns.domain << "\",\"multicast\":[";
+        json << "],\"dnsDomain\":";
+        appendJsonString(json, config->dns.domain, sizeof(config->dns.domain));
+        json << ",\"multicast\":[";
         comma = false;
         for (unsigned int i = 0; i < config->multicastSubscriptionCount; ++i) {
             if (comma) json << ',';
@@ -623,19 +727,31 @@ private:
             comma = true;
         }
         json << "]}";
-        return bridge->notifyNetwork(nwid, operation, config->status, json.str());
+        return bridge->notifyNetwork(nwid, revision, operation, config->status, json.str());
     }
 
-    int notifyNetwork(uint64_t nwid, int operation, int status, const std::string& json)
+    int notifyNetwork(uint64_t nwid, uint64_t revision, int operation, int status, const std::string& json)
     {
         auto* env = attach();
         if (!env || !callbacks_) { detach(); return EIO; }
         const jclass cls = env->GetObjectClass(callbacks_);
-        const jmethodID method = env->GetMethodID(cls, "onNetworkConfig", "(JIILjava/lang/String;)I");
-        if (!method || env->ExceptionCheck()) { env->ExceptionClear(); detach(); return EIO; }
+        const jmethodID method = env->GetMethodID(cls, "onNetworkConfig", "(JJIILjava/lang/String;)I");
+        if (!method || env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+            detach();
+            return EIO;
+        }
         jstring text = env->NewStringUTF(json.c_str());
+        if (!text || env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+            detach();
+            return ENOMEM;
+        }
         const jint result = env->CallIntMethod(callbacks_, method, static_cast<jlong>(nwid),
-                static_cast<jint>(operation), static_cast<jint>(status), text);
+                static_cast<jlong>(revision), static_cast<jint>(operation),
+                static_cast<jint>(status), text);
         const bool failed = env->ExceptionCheck();
         if (failed) env->ExceptionClear();
         env->DeleteLocalRef(text);
@@ -708,6 +824,10 @@ private:
     jobject callbacks_ = nullptr;
     std::string stateDir_;
     ZT_Node* node_ = nullptr;
+    // Worker-thread-only configuration revision state. Revisions are never 0;
+    // 0 is the revision reported for DOWN/DESTROY and for unknown operations.
+    std::unordered_map<uint64_t, uint64_t> networkRevisions_;
+    uint64_t nextNetworkRevision_ = 1;
     std::thread worker_;
     std::thread::id workerId_;
     std::mutex queueMutex_;
@@ -835,15 +955,17 @@ Java_nova_lunavane_core_NativeCore_processWirePacket(JNIEnv* env, jobject, jlong
 
 extern "C" JNIEXPORT jint JNICALL
 Java_nova_lunavane_core_NativeCore_processVirtualFrame(JNIEnv* env, jobject, jlong handle,
-                                                            jlong networkId, jlong sourceMac,
-                                                            jlong destinationMac, jint etherType,
-                                                            jint vlanId, jbyteArray payload)
+                                                            jlong networkId, jlong revision,
+                                                            jlong sourceMac, jlong destinationMac,
+                                                            jint etherType, jint vlanId,
+                                                            jbyteArray payload)
 {
     if (!handle) return ZT_RESULT_FATAL_ERROR_INTERNAL;
     std::vector<uint8_t> bytes;
     byteArray(env, payload, bytes);
     return fromHandle(handle)->processFrame(static_cast<uint64_t>(networkId),
-            static_cast<uint64_t>(sourceMac), static_cast<uint64_t>(destinationMac),
+            static_cast<uint64_t>(revision), static_cast<uint64_t>(sourceMac),
+            static_cast<uint64_t>(destinationMac),
             static_cast<unsigned int>(etherType), static_cast<unsigned int>(vlanId), bytes);
 }
 
@@ -853,6 +975,15 @@ Java_nova_lunavane_core_NativeCore_multicastSubscribe(JNIEnv* env, jobject, jlon
 {
     if (!handle) return ZT_RESULT_FATAL_ERROR_INTERNAL;
     return fromHandle(handle)->multicastSubscribe(static_cast<uint64_t>(networkId),
+            static_cast<uint64_t>(mac), static_cast<unsigned long>(adi));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_nova_lunavane_core_NativeCore_multicastUnsubscribe(JNIEnv* env, jobject, jlong handle,
+                                                            jlong networkId, jlong mac, jlong adi)
+{
+    if (!handle) return ZT_RESULT_FATAL_ERROR_INTERNAL;
+    return fromHandle(handle)->multicastUnsubscribe(static_cast<uint64_t>(networkId),
             static_cast<uint64_t>(mac), static_cast<unsigned long>(adi));
 }
 

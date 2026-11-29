@@ -10,6 +10,8 @@ internal data class SavedNetwork(
 internal data class NetworkProfileState(
     val profiles: List<SavedNetwork> = emptyList(),
     val selectedNetworkId: String = "",
+    val enabledNetworkIds: Set<String> = emptySet(),
+    val routeRules: Map<String, String> = emptyMap(),
 )
 
 internal fun migrateLegacyNetwork(
@@ -27,6 +29,67 @@ internal fun migrateLegacyNetwork(
         ?.takeIf { id -> profiles.any { it.networkId == id } }
         ?: legacyId
     return state.copy(profiles = profiles, selectedNetworkId = selected)
+}
+
+/**
+ * Brings the legacy single-network selection into [NetworkProfileState.enabledNetworkIds].
+ *
+ * [migrationComplete] is persisted only after the migrated state has been written, so a
+ * failed write retries on the next read. Once complete, disabling the selected network
+ * must not re-enable it on a later launch.
+ */
+internal fun migrateEnabledNetworkSelection(
+    state: NetworkProfileState,
+    migrationComplete: Boolean,
+): NetworkProfileState {
+    if (migrationComplete) return state
+    val selected = normalizeNetworkId(state.selectedNetworkId)
+        ?.takeIf { id -> state.profiles.any { it.networkId == id } }
+        ?: return state
+    if (selected in state.enabledNetworkIds) return state
+    return state.copy(enabledNetworkIds = state.enabledNetworkIds + selected)
+}
+
+internal fun setSavedNetworkEnabled(
+    state: NetworkProfileState,
+    networkId: String,
+    enabled: Boolean,
+): NetworkProfileState? {
+    val normalized = normalizeNetworkId(networkId) ?: return null
+    if (state.profiles.none { it.networkId == normalized }) return null
+    val enabledIds = if (enabled) {
+        state.enabledNetworkIds + normalized
+    } else {
+        state.enabledNetworkIds - normalized
+    }
+    if (enabledIds == state.enabledNetworkIds) return state
+    return state.copy(enabledNetworkIds = enabledIds)
+}
+
+/**
+ * Sets a route rule target. A null [networkId] removes the rule, an empty string keeps
+ * the rule but marks it disabled, and any other value must be a valid network ID.
+ */
+internal fun setSavedRouteRule(
+    state: NetworkProfileState,
+    key: String,
+    networkId: String?,
+): NetworkProfileState? {
+    val normalizedKey = key.trim()
+    if (normalizedKey.isEmpty()) return null
+    val target = when {
+        networkId == null -> null
+        networkId.trim().isEmpty() -> ""
+        else -> normalizeNetworkId(networkId.trim()) ?: return null
+    }
+    val routeRules = state.routeRules.toMutableMap()
+    if (target == null) {
+        if (routeRules.remove(normalizedKey) == null) return state
+    } else {
+        val previous = routeRules.put(normalizedKey, target)
+        if (previous == target) return state
+    }
+    return state.copy(routeRules = routeRules)
 }
 
 internal fun addSavedNetwork(
@@ -96,7 +159,12 @@ internal fun removeSavedNetwork(
     } else {
         state.selectedNetworkId
     }
-    return state.copy(profiles = profiles, selectedNetworkId = selected)
+    return state.copy(
+        profiles = profiles,
+        selectedNetworkId = selected,
+        enabledNetworkIds = state.enabledNetworkIds - normalized,
+        routeRules = state.routeRules.filterValues { it != normalized },
+    )
 }
 
 internal fun moveSavedNetwork(

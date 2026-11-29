@@ -1,0 +1,34 @@
+# 多网络架构与源码审计
+
+## 单网络假设（v0.9.0）
+
+| 位置 | 原有行为 | 多网络拆分 |
+| --- | --- | --- |
+| `MainActivity`、`NetworkProfileStore` | 持久化列表和一个选中 ID；切换先全局停止 | 选中项仅是展示偏好，目标连接集合独立持久化；全局按钮控制会话，卡片控制成员关系 |
+| `ZeroTierVpnService.onStartCommand`、`startTunnel` | 一个 `networkId`，每次换网重新创建 Core | 一份期望集合；每个目标 ID 在同一个 Core 上独立 Join/Leave |
+| `SessionCallbacks`、`applyNetworkConfig` | 丢弃非选中 ID 的配置；坏配置关闭整个 TUN | 按 ID 和配置世代关联上下文；统一规划配置，一个成员失败不关闭其他健康成员 |
+| TUN 读、写和待发包 | 仅校验 Core 会话；TUN 替换可能仍在同一世代 | 每个安装视图拥有自己的生存期；包工作还绑定该视图和成员的配置世代 |
+| ARP、NDP、组播、待发 | 由服务持有一份地址到 MAC 缓存和订阅表 | 按 ID 隔离，包队列同时计入全局与逐网络预算 |
+| `TunnelState`、首页、网络页、诊断 | 单个授权状态、地址及受管路由 | 独立报告目标、授权、实际安装、错误，以及全局恢复和 Core Peer |
+| 物理网络切换 | 候选选择、绑定和回退、有限退避、Core/TUN/UDP 重建 | 保持原流程；新会话在相同节点身份上重放当下目标集合和 Moon |
+
+## Core API 核实
+
+随仓库 vendored 的 `include/ZeroTierOne.h`、`node/Node.cpp` 和 `node/Network.cpp` 是接口依据。`ZT_Node_join` / `ZT_Node_leave` 按 `nwid` 操作同一 `ZT_Node`；Join 返回成功不是授权证明，配置回调可能在 Join 内同步出现，也可在之后到达。配置和虚拟帧回调带 `nwid`；出站虚拟帧及组播订阅也须传入明确 `nwid`。Core Peer 查询和 Orbit/Deorbit 都是 node 级别，不提供可验证的逐网 Peer 归属。
+
+配置回调接受或拒绝的是本应用虚拟端口配置，不把 Android Binder 工作或其失败同步传给 Core。Android TUN 可能需要等待多个配置一起合并；端口、授权、TUN 实际生效三者分别报告。Core worker 上的回调不能回头等待 Kotlin core executor，否则会与正在等待 JNI 返回的操作死锁。
+
+### Lunavane 本地帧补丁
+
+vendored `node/Switch.cpp` 原先把两类本地帧投递放到 detach 的 `std::thread`：IPv6 NDP 仿真回复，以及目标 MAC 为本机时的重注入。这些线程不受 `ZT_Node` 生命周期管理，可能在节点/桥接销毁后仍调用 `putFrame`，也会让 `onVirtualFrame` 离开 Core worker。
+
+Lunavane 的 `CMakeLists.txt` 以 `LUNAVANE_SYNC_LOCAL_FRAME` 宏 opt-in，仅在本项目构建中把这两处改为同步 `putFrame`；未定义该宏时保留上游 detach 行为，vendored 许可证与其他分支不变。同步路径的安全前提是：Kotlin `onVirtualFrame` 只更新对应网络的端口状态并进行有界入队，绝不在回调内同步调用 `NativeCore`/Core JNI。违反该前提会在 Core 持锁期间重入，可能死锁。
+
+`NativeBridge` 的配置 JSON 现在对网络名和 `dnsDomain` 做完整 JSON 字符串转义（引号、反斜杠、所有控制字符），避免名称中的换行/引号破坏单网络配置解析。
+
+## 生存期
+
+1. 保存的配置不等于目标连接集合；目标集合不等于 Core 成员集合，也不等于已安装到 Android 的地址/路由。
+2. Kotlin core executor 串行化成员变更和 Core 操作。配置回调先验收成员与当前 Core，再合并短时间内的变更并在独立执行器应用 Android TUN。Android 安装视图和实际接口描述符分开比较：只改变调度、状态或下一跳时不必重建接口。
+3. TUN 成功替换后切换包视图；失败不报告新配置已安装。网络移除首先停止该网络数据路径，Core Leave 后只清理该上下文；最后一个目标离开时停止会话。
+4. Wi‑Fi/蜂窝/双卡切换仍通过原有恢复逻辑完整重建 Core、TUN、UDP。目标集合不随运行态清空，旧回调不能进入新会话。持久化身份目录、Moon、签名和启动行为不变。
