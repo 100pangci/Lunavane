@@ -8,10 +8,13 @@ import nova.lunavane.MoonOperationOutcome
 import nova.lunavane.MoonOperationType
 import nova.lunavane.NodeState
 import nova.lunavane.R
+import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
 import nova.lunavane.vpn.NetworkRecoveryPhase
 import nova.lunavane.vpn.PeerRole
+import nova.lunavane.vpn.RoutingConflictKind
 import nova.lunavane.vpn.UnderlayTransport
+import nova.lunavane.ui.components.StatusTone
 
 @Composable
 internal fun connectionStatusLabel(status: ConnectionStatus): String = stringResource(
@@ -41,6 +44,51 @@ internal fun connectionStatusDescription(status: ConnectionStatus): String = str
     },
 )
 
+/**
+ * Multi-network description with the session counts. Falls back to the legacy
+ * single-network copy when the service has not reported per-network state.
+ */
+@Composable
+internal fun connectionStatusDescription(
+    status: ConnectionStatus,
+    state: TunnelUiState,
+): String {
+    if (!state.usesMultiNetworkRuntime()) return connectionStatusDescription(status)
+    val targetCount = state.targetNetworkIds.size
+    val connectedCount = state.connectedNetworkCount
+    val waitingCount = state.waitingNetworkCount
+    return when (status) {
+        ConnectionStatus.DISCONNECTED -> stringResource(R.string.home_desc_multi_disconnected)
+        ConnectionStatus.CONNECTING -> if (connectedCount == 0) {
+            stringResource(R.string.home_desc_multi_connecting_start)
+        } else {
+            stringResource(
+                R.string.home_desc_multi_connecting,
+                connectedCount,
+                targetCount,
+            )
+        }
+        ConnectionStatus.WAITING_FOR_AUTHORIZATION -> stringResource(
+            R.string.home_desc_multi_waiting,
+            waitingCount,
+            targetCount,
+        )
+        ConnectionStatus.CONNECTED -> if (connectedCount >= targetCount) {
+            stringResource(R.string.home_desc_multi_connected_all, targetCount)
+        } else {
+            stringResource(
+                R.string.home_desc_multi_connected_partial,
+                connectedCount,
+                targetCount,
+            )
+        }
+        ConnectionStatus.SWITCHING_NETWORK -> stringResource(R.string.home_desc_switching)
+        ConnectionStatus.RECOVERING -> stringResource(R.string.home_desc_recovering)
+        ConnectionStatus.RECOVERY_FAILED -> stringResource(R.string.home_desc_recovery_failed)
+        ConnectionStatus.ERROR -> stringResource(R.string.home_desc_multi_error)
+    }
+}
+
 @Composable
 internal fun nodeStateLabel(state: NodeState): String = stringResource(
     when (state) {
@@ -66,8 +114,30 @@ internal fun networkStateLabel(state: VirtualNetworkState): String = stringResou
         VirtualNetworkState.JOIN_FAILED -> R.string.network_state_join_failed
         VirtualNetworkState.LEFT -> R.string.network_state_left
         VirtualNetworkState.CONFIG_ERROR -> R.string.network_state_config_error
+        VirtualNetworkState.LEAVING -> R.string.network_state_leaving
+        VirtualNetworkState.LEAVE_FAILED -> R.string.network_state_leave_failed
     },
 )
+
+internal fun networkStateTone(state: VirtualNetworkState): StatusTone = when (state) {
+    VirtualNetworkState.AUTHORIZED -> StatusTone.SUCCESS
+    VirtualNetworkState.JOINING,
+    VirtualNetworkState.LEAVING,
+    -> StatusTone.PRIMARY
+    VirtualNetworkState.PENDING -> StatusTone.WARNING
+    VirtualNetworkState.ACCESS_DENIED,
+    VirtualNetworkState.NOT_FOUND,
+    VirtualNetworkState.PORT_ERROR,
+    VirtualNetworkState.CLIENT_TOO_OLD,
+    VirtualNetworkState.AUTH_REQUIRED,
+    VirtualNetworkState.JOIN_FAILED,
+    VirtualNetworkState.CONFIG_ERROR,
+    VirtualNetworkState.LEAVE_FAILED,
+    -> StatusTone.ERROR
+    VirtualNetworkState.IDLE,
+    VirtualNetworkState.LEFT,
+    -> StatusTone.NEUTRAL
+}
 
 @Composable
 internal fun recoveryPhaseLabel(phase: NetworkRecoveryPhase): String = stringResource(
@@ -132,6 +202,25 @@ internal fun peerRoleLabel(role: PeerRole): String = when (role) {
     PeerRole.PLANET -> "PLANET"
     PeerRole.UNKNOWN -> stringResource(R.string.value_unknown)
 }
+
+@Composable
+internal fun routingConflictKindLabel(kind: RoutingConflictKind): String = stringResource(
+    when (kind) {
+        RoutingConflictKind.DUPLICATE_ROUTE -> R.string.conflict_kind_duplicate_route
+        RoutingConflictKind.DEFAULT_ROUTE -> R.string.conflict_kind_default_route
+        RoutingConflictKind.ROUTE_OVERLAP -> R.string.conflict_kind_route_overlap
+        RoutingConflictKind.AMBIGUOUS_NEXT_HOP -> R.string.conflict_kind_ambiguous_next_hop
+        RoutingConflictKind.GATEWAY_UNRESOLVABLE -> R.string.conflict_kind_gateway_unresolvable
+        RoutingConflictKind.DUPLICATE_ADDRESS -> R.string.conflict_kind_duplicate_address
+        RoutingConflictKind.INVALID_ROUTE -> R.string.conflict_kind_invalid_route
+        RoutingConflictKind.INVALID_ADDRESS -> R.string.conflict_kind_invalid_address
+        RoutingConflictKind.INVALID_GATEWAY -> R.string.conflict_kind_invalid_gateway
+        RoutingConflictKind.ROUTE_RULE_UNRESOLVED -> R.string.conflict_kind_route_rule_unresolved
+        RoutingConflictKind.DNS_CONFLICT -> R.string.conflict_kind_dns_conflict
+        RoutingConflictKind.INVALID_DNS -> R.string.conflict_kind_invalid_dns
+        else -> R.string.conflict_kind_other
+    },
+)
 
 @Composable
 internal fun moonOperationLabel(operation: MoonOperation): String = when (operation.type) {

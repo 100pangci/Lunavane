@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,23 +22,22 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,9 +47,9 @@ import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
 import nova.lunavane.ui.components.DataRow
+import nova.lunavane.ui.components.EmptyMessage
 import nova.lunavane.ui.components.PowerButton
 import nova.lunavane.ui.components.ScreenContentPadding
-import nova.lunavane.ui.components.EmptyMessage
 import nova.lunavane.ui.components.SectionCard
 import nova.lunavane.ui.components.StatusPill
 import nova.lunavane.ui.components.StatusTone
@@ -57,32 +57,45 @@ import nova.lunavane.ui.components.StatusTone
 @Composable
 internal fun HomeScreen(
     state: TunnelUiState,
-    savedNetworkId: String,
-    savedNetworks: List<SavedNetwork>,
+    profiles: List<SavedNetwork>,
+    enabledNetworkIds: Set<String>,
     actionPending: Boolean,
     permissionDenied: Boolean,
-    onConnect: (String) -> Unit,
+    onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onSelectNetwork: (String) -> Unit,
+    onSetNetworkEnabled: (String, Boolean) -> Unit,
+    onRetryNetwork: (String) -> Unit,
     onOpenNetworks: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
     var networkPickerOpen by rememberSaveable { mutableStateOf(false) }
     val status = deriveConnectionStatus(state)
-    val selectedNetwork = savedNetworks.firstOrNull { it.networkId == savedNetworkId }
-    val effectiveNetworkId = savedNetworkId.ifBlank { state.networkId }
-    val hasNetwork = effectiveNetworkId.isNotBlank()
-    val currentNetwork = selectedNetwork?.name?.takeIf(String::isNotBlank)
-        ?: state.networkName.takeIf { state.networkId == effectiveNetworkId && it.isNotBlank() }
-        ?: effectiveNetworkId
-    val activeNetworkDiffers = state.tunnelActive && state.networkId != effectiveNetworkId
-    val powerConnects = !state.tunnelActive || activeNetworkDiffers || status.isFailure
+    val multiNetwork = state.usesMultiNetworkRuntime()
+    val enabledCount = profiles.count { it.networkId in enabledNetworkIds }
+    val hasNetworks = profiles.isNotEmpty()
+    val waitingCount = when {
+        multiNetwork && status == ConnectionStatus.WAITING_FOR_AUTHORIZATION ->
+            state.waitingNetworkCount
+        !multiNetwork && status == ConnectionStatus.WAITING_FOR_AUTHORIZATION -> 1
+        else -> 0
+    }
+    val failedCount = if (multiNetwork) state.failedNetworkCount else 0
+    val powerConnects = !state.tunnelActive || status.isFailure
     val motionEnabled = rememberMotionEnabled()
-    val powerEnabled = hasNetwork && !actionPending
+    val powerEnabled = hasNetworks && !actionPending
     val powerDescription = when {
-        !hasNetwork -> stringResource(R.string.home_no_network)
+        !hasNetworks -> stringResource(R.string.home_no_network)
+        enabledCount == 0 -> stringResource(R.string.action_manage_networks)
         powerConnects -> stringResource(R.string.action_connect)
         else -> stringResource(R.string.action_disconnect)
+    }
+    val virtualAddresses = if (multiNetwork) {
+        state.networks.values
+            .filter { it.installed }
+            .flatMap { it.assignedAddresses }
+            .distinct()
+    } else {
+        state.assignedAddresses
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -105,23 +118,16 @@ internal fun HomeScreen(
             ) {
                 TextButton(onClick = { networkPickerOpen = true }) {
                     Text(
-                        text = if (currentNetwork.isBlank()) {
-                            stringResource(R.string.home_no_network)
-                        } else {
-                            stringResource(R.string.home_current_network, currentNetwork)
+                        text = when {
+                            !hasNetworks -> stringResource(R.string.home_no_network)
+                            enabledCount == 0 -> stringResource(R.string.home_no_enabled_network)
+                            else -> stringResource(
+                                R.string.home_enabled_networks,
+                                enabledCount,
+                                profiles.size,
+                            )
                         },
                         style = MaterialTheme.typography.labelLarge,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                if (activeNetworkDiffers && !state.switchingNetwork) {
-                    Text(
-                        text = stringResource(
-                            R.string.home_active_network_other,
-                            state.networkName.ifBlank { state.networkId },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -132,7 +138,11 @@ internal fun HomeScreen(
                     contentDescription = powerDescription,
                     stateDescription = connectionStatusLabel(status),
                     onClick = {
-                        if (powerConnects) onConnect(effectiveNetworkId) else onDisconnect()
+                        when {
+                            enabledCount == 0 -> onOpenNetworks()
+                            powerConnects -> onConnect()
+                            else -> onDisconnect()
+                        }
                     },
                     diameter = buttonSize,
                 )
@@ -158,10 +168,10 @@ internal fun HomeScreen(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = if (!hasNetwork) {
+                            text = if (!hasNetworks) {
                                 stringResource(R.string.home_add_network_body)
                             } else {
-                                connectionStatusDescription(shownStatus)
+                                connectionStatusDescription(shownStatus, state)
                             },
                             modifier = Modifier.widthIn(max = 380.dp),
                             style = MaterialTheme.typography.bodyMedium,
@@ -171,13 +181,35 @@ internal fun HomeScreen(
                     }
                 }
 
-                if (!hasNetwork) {
-                    AddNetworkCard(onOpenNetworks = onOpenNetworks)
+                if (!hasNetworks) {
+                    PromptCard(
+                        title = stringResource(R.string.home_add_network_title),
+                        body = stringResource(R.string.home_add_network_body),
+                        actionLabel = stringResource(R.string.action_add_network),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showAddIcon = true,
+                        onAction = onOpenNetworks,
+                    )
+                } else if (enabledCount == 0) {
+                    PromptCard(
+                        title = stringResource(R.string.home_enable_network_title),
+                        body = stringResource(R.string.home_enable_network_body),
+                        actionLabel = stringResource(R.string.action_manage_networks),
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onAction = onOpenNetworks,
+                    )
                 }
 
-                if (status == ConnectionStatus.WAITING_FOR_AUTHORIZATION) {
+                if (waitingCount > 0) {
                     HintCard(
-                        text = if (state.nodeAddress.isBlank()) {
+                        text = if (multiNetwork) {
+                            stringResource(
+                                R.string.home_waiting_authorization_hint_multi,
+                                waitingCount,
+                            )
+                        } else if (state.nodeAddress.isBlank()) {
                             stringResource(R.string.home_waiting_authorization_hint)
                         } else {
                             stringResource(
@@ -220,17 +252,41 @@ internal fun HomeScreen(
                             }
                         }
                     }
+                } else if (failedCount > 0) {
+                    HintCard(
+                        text = stringResource(R.string.home_failed_networks_hint, failedCount),
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        actionLabel = stringResource(R.string.action_open_diagnostics),
+                        onAction = onOpenDiagnostics,
+                    )
                 }
 
                 SectionCard(title = stringResource(R.string.home_connection_details)) {
+                    if (multiNetwork) {
+                        DataRow(
+                            label = stringResource(R.string.home_metric_networks),
+                            value = stringResource(
+                                R.string.home_metric_networks_value,
+                                state.connectedNetworkCount,
+                                state.targetNetworkIds.size,
+                            ),
+                        )
+                    } else {
+                        DataRow(
+                            label = stringResource(R.string.home_metric_network),
+                            value = state.networkName.ifBlank { state.networkId }
+                                .ifBlank { stringResource(R.string.value_unavailable) },
+                        )
+                    }
                     DataRow(
                         label = stringResource(R.string.home_metric_ip),
-                        value = state.assignedAddresses.joinToString(" · ")
+                        value = virtualAddresses.joinToString(" · ")
                             .ifBlank { stringResource(R.string.value_unavailable) },
                         monospace = true,
                     )
                     DataRow(
-                        label = stringResource(R.string.home_metric_peers),
+                        label = stringResource(R.string.home_metric_peers_shared),
                         value = if (state.peersQueried) {
                             pluralStringResource(
                                 R.plurals.peers_count,
@@ -247,12 +303,19 @@ internal fun HomeScreen(
                     )
                     DataRow(
                         label = stringResource(R.string.home_metric_recovery),
-                        value = if (state.tunnelActive) {
-                            recoveryPhaseLabel(state.recoveryPhase)
-                        } else {
-                            stringResource(R.string.value_unavailable)
+                        value = when {
+                            !state.tunnelActive -> stringResource(R.string.value_unavailable)
+                            state.rebuildingUnderlay -> stringResource(R.string.recovery_rebuilding_underlay)
+                            else -> recoveryPhaseLabel(state.recoveryPhase)
                         },
                     )
+                    if (multiNetwork && state.tunMtu != null) {
+                        DataRow(
+                            label = stringResource(R.string.home_metric_mtu),
+                            value = state.tunMtu.toString(),
+                            monospace = true,
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -263,18 +326,12 @@ internal fun HomeScreen(
     if (networkPickerOpen) {
         HomeNetworkPickerSheet(
             state = state,
-            profiles = savedNetworks,
-            selectedNetworkId = effectiveNetworkId,
+            profiles = profiles,
+            enabledNetworkIds = enabledNetworkIds,
             actionPending = actionPending,
             onDismiss = { networkPickerOpen = false },
-            onSelectNetwork = {
-                onSelectNetwork(it)
-                networkPickerOpen = false
-            },
-            onConnect = {
-                networkPickerOpen = false
-                onConnect(it)
-            },
+            onSetNetworkEnabled = onSetNetworkEnabled,
+            onRetryNetwork = onRetryNetwork,
             onOpenNetworks = {
                 networkPickerOpen = false
                 onOpenNetworks()
@@ -288,11 +345,11 @@ internal fun HomeScreen(
 private fun HomeNetworkPickerSheet(
     state: TunnelUiState,
     profiles: List<SavedNetwork>,
-    selectedNetworkId: String,
+    enabledNetworkIds: Set<String>,
     actionPending: Boolean,
     onDismiss: () -> Unit,
-    onSelectNetwork: (String) -> Unit,
-    onConnect: (String) -> Unit,
+    onSetNetworkEnabled: (String, Boolean) -> Unit,
+    onRetryNetwork: (String) -> Unit,
     onOpenNetworks: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -311,12 +368,17 @@ private fun HomeNetworkPickerSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+            Text(
+                text = stringResource(R.string.home_network_picker_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (profiles.isEmpty()) {
                 EmptyMessage(stringResource(R.string.home_network_picker_empty))
             }
             profiles.forEach { profile ->
-                val isSelected = profile.networkId == selectedNetworkId
-                val isConnected = state.tunnelActive && profile.networkId == state.networkId
+                val enabled = profile.networkId in enabledNetworkIds
+                val runtime = state.networks[profile.networkId]
                 SectionCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -329,17 +391,25 @@ private fun HomeNetworkPickerSheet(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
-                        if (isConnected) {
+                        if (runtime != null) {
                             StatusPill(
-                                text = networkStateLabel(state.networkState),
-                                tone = if (state.networkState == nova.lunavane.VirtualNetworkState.AUTHORIZED) {
-                                    StatusTone.SUCCESS
+                                text = networkStateLabel(runtime.state),
+                                tone = if (runtime.isFailed) {
+                                    StatusTone.ERROR
                                 } else {
-                                    StatusTone.NEUTRAL
+                                    networkStateTone(runtime.state)
                                 },
                             )
-                        } else if (isSelected) {
-                            StatusPill(text = stringResource(R.string.networks_selected), tone = StatusTone.NEUTRAL)
+                        } else if (enabled) {
+                            StatusPill(
+                                text = stringResource(R.string.networks_enabled),
+                                tone = StatusTone.PRIMARY,
+                            )
+                        } else {
+                            StatusPill(
+                                text = stringResource(R.string.networks_disabled),
+                                tone = StatusTone.NEUTRAL,
+                            )
                         }
                     }
                     DataRow(
@@ -347,24 +417,33 @@ private fun HomeNetworkPickerSheet(
                         value = profile.networkId,
                         monospace = true,
                     )
-                    if (!isConnected) {
-                        Button(
-                            onClick = {
-                                if (state.tunnelActive || isSelected) onConnect(profile.networkId)
-                                else onSelectNetwork(profile.networkId)
-                            },
-                            enabled = !actionPending,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                stringResource(
-                                    when {
-                                        state.tunnelActive -> R.string.networks_switch_and_connect
-                                        isSelected -> R.string.action_connect
-                                        else -> R.string.networks_select_network
-                                    },
-                                ),
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (enabled) {
+                            TextButton(
+                                onClick = { onSetNetworkEnabled(profile.networkId, false) },
+                                enabled = !actionPending,
+                            ) {
+                                Text(stringResource(R.string.action_disconnect))
+                            }
+                            if (runtime?.isFailed == true) {
+                                TextButton(
+                                    onClick = { onRetryNetwork(profile.networkId) },
+                                    enabled = !actionPending,
+                                ) {
+                                    Text(stringResource(R.string.action_retry))
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = { onSetNetworkEnabled(profile.networkId, true) },
+                                enabled = !actionPending,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.action_connect))
+                            }
                         }
                     }
                 }
@@ -373,57 +452,21 @@ private fun HomeNetworkPickerSheet(
                 onClick = onOpenNetworks,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(stringResource(R.string.action_add_network))
+                Text(stringResource(R.string.action_manage_networks))
             }
         }
     }
 }
 
 @Composable
-private fun AddNetworkCard(onOpenNetworks: () -> Unit) {
-    Card(
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.home_add_network_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = stringResource(R.string.home_add_network_body),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Button(
-                onClick = onOpenNetworks,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Text(
-                    text = stringResource(R.string.action_add_network),
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HintCard(
-    text: String,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
+private fun PromptCard(
+    title: String,
+    body: String,
+    actionLabel: String,
+    containerColor: Color,
+    contentColor: Color,
+    onAction: () -> Unit,
+    showAddIcon: Boolean = false,
 ) {
     Card(
         modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
@@ -433,10 +476,65 @@ private fun HintCard(
             contentColor = contentColor,
         ),
     ) {
-        Text(
-            text = text,
+        Column(
             modifier = Modifier.padding(20.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(
+                onClick = onAction,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                if (showAddIcon) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(text = actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HintCard(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Card(
+        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (actionLabel != null && onAction != null) {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel)
+                }
+            }
+        }
     }
 }

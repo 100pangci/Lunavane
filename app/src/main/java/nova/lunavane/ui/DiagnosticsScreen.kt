@@ -20,20 +20,32 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nova.lunavane.DiagnosticEntry
+import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.R
 import nova.lunavane.TunnelUiState
+import nova.lunavane.VirtualNetworkState
+import nova.lunavane.vpn.MultiNetworkRouteRules
 import nova.lunavane.vpn.NetworkRecoveryPhase
+import nova.lunavane.vpn.RoutingConflict
+import nova.lunavane.vpn.RoutingConflictKind
 import nova.lunavane.ui.components.DataRow
 import nova.lunavane.ui.components.EmptyMessage
+import nova.lunavane.ui.components.InlineHint
 import nova.lunavane.ui.components.SectionCard
 import nova.lunavane.ui.components.StatusPill
+import nova.lunavane.ui.components.StatusTone
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -44,11 +56,13 @@ private val LogTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 internal fun DiagnosticsScreen(
     state: TunnelUiState,
     diagnostics: List<DiagnosticEntry>,
+    onSetRouteRule: (String, String?) -> Boolean,
     onClearDiagnostics: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val status = deriveConnectionStatus(state)
     val activePathPeers = state.peers.count { peer -> peer.paths.any { it.active } }
+    val multiNetwork = state.usesMultiNetworkRuntime()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -63,14 +77,34 @@ internal fun DiagnosticsScreen(
                     label = stringResource(R.string.diagnostics_connection),
                     value = connectionStatusLabel(status),
                 )
+                if (multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_target_networks),
+                        value = state.targetNetworkIds.size.toString(),
+                    )
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_connected_networks),
+                        value = state.connectedNetworkCount.toString(),
+                    )
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_waiting_networks),
+                        value = state.waitingNetworkCount.toString(),
+                    )
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_failed_networks),
+                        value = state.failedNetworkCount.toString(),
+                    )
+                }
                 DataRow(
                     label = stringResource(R.string.diagnostics_node),
                     value = nodeStateLabel(state.nodeState),
                 )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_network),
-                    value = networkStateLabel(state.networkState),
-                )
+                if (!multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_network),
+                        value = networkStateLabel(state.networkState),
+                    )
+                }
                 DataRow(
                     label = stringResource(R.string.diagnostics_udp),
                     value = udpStatusLabel(state),
@@ -88,6 +122,19 @@ internal fun DiagnosticsScreen(
                     value = underlayLabel(state.underlayTransport),
                 )
                 DataRow(
+                    label = stringResource(R.string.diagnostics_rebuilding),
+                    value = if (state.rebuildingUnderlay) {
+                        stringResource(R.string.diagnostics_rebuilding_value)
+                    } else {
+                        stringResource(R.string.value_unavailable)
+                    },
+                )
+                DataRow(
+                    label = stringResource(R.string.diagnostics_tun_mtu),
+                    value = state.tunMtu?.toString() ?: stringResource(R.string.value_unavailable),
+                    monospace = true,
+                )
+                DataRow(
                     label = stringResource(R.string.diagnostics_peers),
                     value = if (state.peersQueried) {
                         stringResource(
@@ -99,16 +146,56 @@ internal fun DiagnosticsScreen(
                         stringResource(R.string.diagnostics_peers_pending)
                     },
                 )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_network_id),
-                    value = state.networkId.ifBlank { stringResource(R.string.value_unavailable) },
-                    monospace = true,
-                )
+                if (multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_target_network_ids),
+                        value = state.targetNetworkIds.sorted().joinToString("\n")
+                            .ifBlank { stringResource(R.string.value_unavailable) },
+                        monospace = true,
+                    )
+                } else {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_network_id),
+                        value = state.networkId.ifBlank { stringResource(R.string.value_unavailable) },
+                        monospace = true,
+                    )
+                }
                 DataRow(
                     label = stringResource(R.string.diagnostics_node_id),
                     value = state.nodeAddress.ifBlank { stringResource(R.string.value_unavailable) },
                     monospace = true,
                 )
+                DataRow(
+                    label = stringResource(R.string.diagnostics_dns_global),
+                    value = state.dnsServers.joinToString(", ")
+                        .ifBlank { stringResource(R.string.value_unavailable) },
+                    monospace = true,
+                )
+                if (state.dnsDomain.isNotBlank()) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_dns_domain),
+                        value = state.dnsDomain,
+                        monospace = true,
+                    )
+                }
+                if (multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_sync_request),
+                        value = state.networkSyncRequestId.takeIf { it > 0 }
+                            ?.toString()
+                            ?: stringResource(R.string.value_unavailable),
+                        monospace = true,
+                    )
+                }
+            }
+        }
+
+        if (multiNetwork) {
+            item {
+                NetworkRuntimesCard(state = state)
+            }
+            item {
+                RouteConflictsCard(state = state, onSetRouteRule = onSetRouteRule)
             }
         }
 
@@ -129,6 +216,13 @@ internal fun DiagnosticsScreen(
                     DataRow(
                         label = stringResource(R.string.diagnostics_last_error),
                         value = lastError,
+                    )
+                }
+                val tunConfigurationError = state.tunConfigurationError
+                if (tunConfigurationError != null) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_tun_configuration_error),
+                        value = tunConfigurationError,
                     )
                 }
             }
@@ -184,6 +278,311 @@ internal fun DiagnosticsScreen(
         item {
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun NetworkRuntimesCard(state: TunnelUiState) {
+    val networkIds = (state.targetNetworkIds + state.networks.keys).sorted()
+    SectionCard(title = stringResource(R.string.diagnostics_networks_title)) {
+        if (networkIds.isEmpty()) {
+            EmptyMessage(stringResource(R.string.diagnostics_networks_empty))
+            return@SectionCard
+        }
+        networkIds.forEachIndexed { index, networkId ->
+            if (index > 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            NetworkRuntimeBlock(
+                networkId = networkId,
+                runtime = state.networks[networkId],
+                state = state,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NetworkRuntimeBlock(
+    networkId: String,
+    runtime: NetworkRuntimeUiState?,
+    state: TunnelUiState,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = runtime?.name?.takeIf(String::isNotBlank) ?: networkId,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            StatusPill(
+                text = networkStateLabel(runtime?.state ?: VirtualNetworkState.IDLE),
+                tone = when {
+                    runtime?.isFailed == true -> StatusTone.ERROR
+                    runtime != null -> networkStateTone(runtime.state)
+                    else -> networkStateTone(VirtualNetworkState.IDLE)
+                },
+            )
+        }
+        if (runtime == null) {
+            EmptyMessage(stringResource(R.string.diagnostics_network_not_reported))
+            return@Column
+        }
+        DataRow(
+            label = stringResource(R.string.networks_network_id),
+            value = networkId,
+            monospace = true,
+        )
+        DataRow(
+            label = stringResource(R.string.diagnostics_installed),
+            value = if (runtime.installed) {
+                stringResource(R.string.networks_installed_yes)
+            } else {
+                stringResource(R.string.networks_installed_no)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.diagnostics_assigned_addresses),
+            value = runtime.assignedAddresses.joinToString(" · ")
+                .ifBlank { stringResource(R.string.value_unavailable) },
+            monospace = true,
+        )
+        if (runtime.installedAddresses.isNotEmpty() &&
+            runtime.installedAddresses != runtime.assignedAddresses
+        ) {
+            DataRow(
+                label = stringResource(R.string.diagnostics_installed_addresses),
+                value = runtime.installedAddresses.joinToString(" · "),
+                monospace = true,
+            )
+        }
+        DataRow(
+            label = stringResource(R.string.diagnostics_applied_routes),
+            value = when {
+                runtime.activeRoutes.isNotEmpty() -> runtime.activeRoutes.joinToString("\n")
+                runtime.state == VirtualNetworkState.AUTHORIZED ->
+                    stringResource(R.string.networks_no_routes)
+                else -> stringResource(R.string.value_unavailable)
+            },
+            monospace = runtime.activeRoutes.isNotEmpty(),
+        )
+        if (runtime.offeredRoutes.isNotEmpty() && runtime.offeredRoutes != runtime.activeRoutes) {
+            DataRow(
+                label = stringResource(R.string.diagnostics_offered_routes),
+                value = runtime.offeredRoutes.joinToString("\n"),
+                monospace = true,
+            )
+        }
+        if (runtime.dnsServers.isNotEmpty()) {
+            DataRow(
+                label = stringResource(R.string.networks_dns),
+                value = runtime.dnsServers.joinToString(", "),
+                monospace = true,
+            )
+        }
+        if (runtime.dnsDomain.isNotBlank()) {
+            DataRow(
+                label = stringResource(R.string.networks_search_domain),
+                value = runtime.dnsDomain,
+                monospace = true,
+            )
+        }
+        if (runtime.mtu != null) {
+            DataRow(
+                label = stringResource(R.string.networks_mtu),
+                value = runtime.mtu.toString(),
+                monospace = true,
+            )
+        }
+        val runtimeError = runtime.error
+        if (runtimeError != null) {
+            InlineHint(text = runtimeError)
+        }
+        if (state.targetNetworkIds.isNotEmpty() && networkId !in state.targetNetworkIds) {
+            Text(
+                text = stringResource(R.string.diagnostics_network_not_target),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RouteConflictsCard(
+    state: TunnelUiState,
+    onSetRouteRule: (String, String?) -> Boolean,
+) {
+    SectionCard(
+        title = stringResource(R.string.diagnostics_route_conflicts),
+        action = if (state.routeConflicts.isNotEmpty()) {
+            {
+                StatusPill(
+                    text = pluralStringResource(
+                        R.plurals.route_conflict_count,
+                        state.routeConflicts.size,
+                        state.routeConflicts.size,
+                    ),
+                    tone = StatusTone.WARNING,
+                )
+            }
+        } else {
+            null
+        },
+    ) {
+        if (state.routeConflicts.isEmpty()) {
+            EmptyMessage(stringResource(R.string.diagnostics_route_conflicts_empty))
+            return@SectionCard
+        }
+        state.routeConflicts.forEachIndexed { index, conflict ->
+            if (index > 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            RoutingConflictBlock(
+                conflict = conflict,
+                state = state,
+                onSetRouteRule = onSetRouteRule,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoutingConflictBlock(
+    conflict: RoutingConflict,
+    state: TunnelUiState,
+    onSetRouteRule: (String, String?) -> Boolean,
+) {
+    var saveFailed by remember(conflict.key) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusPill(
+                text = routingConflictKindLabel(conflict.kind),
+                tone = routingConflictTone(conflict),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = conflict.prefixLabel.ifBlank { conflict.key },
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        if (conflict.key.isNotBlank() && conflict.key != conflict.prefixLabel) {
+            DataRow(
+                label = stringResource(R.string.diagnostics_conflict_key),
+                value = conflict.key,
+                monospace = true,
+            )
+        }
+        DataRow(
+            label = stringResource(R.string.diagnostics_conflict_networks),
+            value = conflict.networkIds.joinToString(", ") { id ->
+                state.networks[id]?.name?.takeIf(String::isNotBlank) ?: id
+            }.ifBlank { stringResource(R.string.value_unavailable) },
+        )
+        val selectedNetworkId = conflict.selectedNetworkId
+        if (selectedNetworkId != null) {
+            DataRow(
+                label = stringResource(R.string.diagnostics_conflict_selected),
+                value = state.networks[selectedNetworkId]?.name
+                    ?.takeIf(String::isNotBlank)
+                    ?: selectedNetworkId,
+            )
+        }
+        DataRow(
+            label = stringResource(R.string.diagnostics_conflict_resolvable),
+            value = if (conflict.resolvable) {
+                stringResource(R.string.diagnostics_conflict_resolvable_yes)
+            } else {
+                stringResource(R.string.diagnostics_conflict_resolvable_no)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.diagnostics_conflict_applied),
+            value = if (conflict.applied) {
+                stringResource(R.string.diagnostics_conflict_applied_yes)
+            } else {
+                stringResource(R.string.diagnostics_conflict_applied_no)
+            },
+        )
+        val ruleKey = conflictRuleKey(conflict)
+        if (ruleKey != null) {
+            Text(
+                text = stringResource(R.string.diagnostics_conflict_pick_title),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                conflict.networkIds.forEach { networkId ->
+                    TextButton(
+                        onClick = { saveFailed = !onSetRouteRule(ruleKey, networkId) },
+                        enabled = conflict.selectedNetworkId != networkId,
+                    ) {
+                        Text(
+                            state.networks[networkId]?.name
+                                ?.takeIf(String::isNotBlank)
+                                ?: networkId,
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = { saveFailed = !onSetRouteRule(ruleKey, "") }) {
+                Text(stringResource(R.string.diagnostics_conflict_disable))
+            }
+            if (saveFailed) {
+                InlineHint(text = stringResource(R.string.networks_route_rule_save_failed))
+            }
+        }
+    }
+}
+
+/**
+ * DNS profile and duplicate-address conflicts have persisted rule keys, unlike unresolvable
+ * diagnostics. Route-prefix rules keep their existing editor on the Networks tab.
+ */
+private fun conflictRuleKey(conflict: RoutingConflict): String? {
+    if (!conflict.resolvable) return null
+    return when {
+        conflict.kind == RoutingConflictKind.DNS_CONFLICT &&
+            conflict.key == MultiNetworkRouteRules.DNS_KEY -> conflict.key
+        conflict.kind == RoutingConflictKind.DUPLICATE_ADDRESS &&
+            conflict.key.startsWith("address:") -> conflict.key
+        else -> null
+    }
+}
+
+private fun routingConflictTone(conflict: RoutingConflict): StatusTone {
+    if (!conflict.resolvable) return StatusTone.ERROR
+    return when (conflict.kind) {
+        RoutingConflictKind.INVALID_ROUTE,
+        RoutingConflictKind.INVALID_ADDRESS,
+        RoutingConflictKind.INVALID_GATEWAY,
+        RoutingConflictKind.INVALID_DNS,
+        RoutingConflictKind.GATEWAY_UNRESOLVABLE,
+        RoutingConflictKind.ROUTE_RULE_UNRESOLVED,
+        RoutingConflictKind.DNS_CONFLICT,
+        -> StatusTone.ERROR
+        RoutingConflictKind.DUPLICATE_ROUTE,
+        RoutingConflictKind.DEFAULT_ROUTE,
+        RoutingConflictKind.ROUTE_OVERLAP,
+        RoutingConflictKind.AMBIGUOUS_NEXT_HOP,
+        RoutingConflictKind.DUPLICATE_ADDRESS,
+        -> StatusTone.WARNING
+        else -> StatusTone.NEUTRAL
     }
 }
 

@@ -492,7 +492,13 @@ void Switch::onLocalEthernet(void* tPtr, const SharedPtr<Network>& network, cons
 					// this prevents problems related to trying to do rx while inside of doing tx, such as acquiring same lock recursively
 					//
 
+#ifdef LUNAVANE_SYNC_LOCAL_FRAME
+					// Lunavane opt-in: deliver synchronously. The JNI frame callback only
+					// updates per-port state and enqueues bounded work; it never calls Core.
+					RR->node->putFrame(tPtr, network->id(), network->userPtr(), peerMac, from, ZT_ETHERTYPE_IPV6, 0, adv, 72);
+#else
 					std::thread([=]() { RR->node->putFrame(tPtr, network->id(), network->userPtr(), peerMac, from, ZT_ETHERTYPE_IPV6, 0, adv, 72); }).detach();
+#endif
 
 					return;	  // NDP emulation done. We have forged a "fake" reply, so no need to send actual NDP query.
 				}	// else no NDP emulation
@@ -527,7 +533,12 @@ void Switch::onLocalEthernet(void* tPtr, const SharedPtr<Network>& network, cons
 		//
 		// same pattern as putFrame call above
 		//
+#ifdef LUNAVANE_SYNC_LOCAL_FRAME
+		// Lunavane opt-in: bounded local JNI callback; see the NDP emulation branch.
+		RR->node->putFrame(tPtr, network->id(), network->userPtr(), from, to, etherType, vlanId, data, len);
+#else
 		std::thread([=]() { RR->node->putFrame(tPtr, network->id(), network->userPtr(), from, to, etherType, vlanId, data, len); }).detach();
+#endif
 	}
 	else if (to[0] == MAC::firstOctetForNetwork(network->id())) {
 		// Destination is another ZeroTier peer on the same network

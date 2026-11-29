@@ -2,6 +2,7 @@ package nova.lunavane
 
 import nova.lunavane.vpn.NetworkRecoveryPhase
 import nova.lunavane.vpn.PeerInfo
+import nova.lunavane.vpn.RoutingConflict
 import nova.lunavane.vpn.UnderlayTransport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +28,34 @@ internal enum class VirtualNetworkState {
     JOIN_FAILED,
     LEFT,
     CONFIG_ERROR,
+    LEAVING,
+    LEAVE_FAILED,
+}
+
+internal val VirtualNetworkState.isNetworkFailure: Boolean
+    get() = when (this) {
+        VirtualNetworkState.NOT_FOUND, VirtualNetworkState.PORT_ERROR,
+        VirtualNetworkState.CLIENT_TOO_OLD, VirtualNetworkState.JOIN_FAILED,
+        VirtualNetworkState.CONFIG_ERROR, VirtualNetworkState.LEAVE_FAILED -> true
+        else -> false
+    }
+
+internal data class NetworkRuntimeUiState(
+    val networkId: String,
+    val state: VirtualNetworkState = VirtualNetworkState.JOINING,
+    val name: String = "",
+    val assignedAddresses: List<String> = emptyList(),
+    val activeRoutes: List<String> = emptyList(),
+    val dnsServers: List<String> = emptyList(),
+    val dnsDomain: String = "",
+    val mtu: Int? = null,
+    val installed: Boolean = false,
+    val error: String? = null,
+    val installedAddresses: List<String> = emptyList(),
+    val offeredRoutes: List<String> = emptyList(),
+) {
+    val isFailed: Boolean get() = state.isNetworkFailure ||
+        (state == VirtualNetworkState.AUTHORIZED && !installed && error != null)
 }
 
 internal enum class MoonOperationType {
@@ -97,7 +126,28 @@ internal data class TunnelUiState(
     val recoveryPhaseSequence: Long = 0L,
     val underlayTransport: UnderlayTransport? = null,
     val lastError: String? = null,
-)
+    val targetNetworkIds: Set<String> = emptySet(),
+    val networks: Map<String, NetworkRuntimeUiState> = emptyMap(),
+    val routeConflicts: List<RoutingConflict> = emptyList(),
+    val networkSyncRequestId: Long = 0L,
+    val rebuildingUnderlay: Boolean = false,
+    val tunMtu: Int? = null,
+    val tunConfigurationError: String? = null,
+) {
+    val connectedNetworkCount: Int
+        get() = if (tunnelActive && !rebuildingUnderlay && recoveryPhase == NetworkRecoveryPhase.READY &&
+            status != "Offline" && status != "Tunnel error"
+        ) networks.values.count { it.installed && it.state == VirtualNetworkState.AUTHORIZED } else 0
+    val waitingNetworkCount: Int
+        get() = targetNetworkIds.count { id ->
+            when (networks[id]?.state) {
+                null, VirtualNetworkState.IDLE, VirtualNetworkState.JOINING, VirtualNetworkState.PENDING,
+                VirtualNetworkState.ACCESS_DENIED, VirtualNetworkState.AUTH_REQUIRED -> true
+                else -> false
+            }
+        }
+    val failedNetworkCount: Int get() = networks.values.count { it.isFailed }
+}
 
 internal object TunnelState {
     private val mutableState = MutableStateFlow(TunnelUiState())
@@ -120,6 +170,7 @@ internal object TunnelState {
                 sessionStopCompletedGeneration = current.sessionStopCompletedGeneration,
                 sessionStopCompletedRequestId = current.sessionStopCompletedRequestId,
                 connectRequestId = current.connectRequestId,
+                networkSyncRequestId = current.networkSyncRequestId,
                 lastError = current.lastError,
             )
         }

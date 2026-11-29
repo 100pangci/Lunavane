@@ -15,11 +15,15 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.core.app.NotificationCompat
 import nova.lunavane.DiagnosticLog
 import nova.lunavane.MainActivity
-import nova.lunavane.normalizeNetworkId
-import nova.lunavane.needsConnectionRetry
+import nova.lunavane.NetworkProfileStore
+import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.MoonOperation
 import nova.lunavane.MoonOperationOutcome
 import nova.lunavane.MoonOperationType
@@ -32,25 +36,19 @@ import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
 import nova.lunavane.core.NativeCallbacks
 import nova.lunavane.core.NativeCore
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.util.ArrayDeque
 import java.util.ConcurrentModificationException
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.channels.CancelledKeyException
 import java.nio.channels.ClosedSelectorException
 import java.nio.channels.DatagramChannel
 import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -61,26 +59,22 @@ import kotlin.concurrent.thread
 class ZeroTierVpnService : VpnService() {
     companion object {
         const val ACTION_CONNECT = "nova.lunavane.CONNECT"
+        const val ACTION_SYNC_NETWORKS = "nova.lunavane.SYNC_NETWORKS"
         const val ACTION_DISCONNECT = "nova.lunavane.DISCONNECT"
         const val ACTION_ORBIT = "nova.lunavane.ORBIT"
         const val ACTION_DEORBIT = "nova.lunavane.DEORBIT"
         const val EXTRA_NETWORK_ID = "network_id"
         const val EXTRA_CONNECT_REQUEST_ID = "connect_request_id"
+        const val EXTRA_SYNC_REQUEST_ID = "network_sync_request_id"
         const val EXTRA_STOP_REQUEST_ID = "stop_request_id"
         const val EXTRA_MOON_WORLD_ID = "moon_world_id"
         const val EXTRA_MOON_SEED = "moon_seed"
         private const val CHANNEL_ID = "zerotier_tunnel"
         private const val NOTIFICATION_ID = 7
         private const val PORT = 9993
-        private const val ARP_ETHER_TYPE = 0x0806
-        private const val IPV4_ETHER_TYPE = 0x0800
-        private const val IPV6_ETHER_TYPE = 0x86dd
-        private const val BROADCAST_MAC = 0xffffffffffffL
-        private const val IPV4_MULTICAST_BASE = 0x01005e000000L
-        private const val IPV6_MULTICAST_BASE = 0x333300000000L
         private const val MAX_DATAGRAM = 65507
-        private const val MAX_PENDING_PACKETS = 256
-        private const val MAX_PENDING_BYTES = 2 * 1024 * 1024
+        private const val TUN_UPDATE_WINDOW_MILLIS = 80L
+        private const val MAX_DYNAMIC_MULTICAST_GROUPS = 128
         private const val MAX_PACKET_WORK_ITEMS = 1024
         private const val MAX_PACKET_WORK_BYTES = 8L * 1024 * 1024
         private const val PEER_REFRESH_MILLIS = 5_000L
@@ -156,23 +150,16 @@ class ZeroTierVpnService : VpnService() {
     private val networkAvailableOrder = AtomicLong()
     private val networkCandidates = mutableMapOf<Network, UnderlayCandidate>()
     private val networkObservations = mutableMapOf<Network, NetworkObservation>()
-    private val arpTable = ConcurrentHashMap<Long, Long>()
-    private val pendingIpv4 = mutableMapOf<Long, ArrayDeque<ByteArray>>()
-    private var pendingIpv4Count = 0
-    private var pendingIpv4Bytes = 0
-    private val neighborTable = ConcurrentHashMap<String, Long>()
-    private val pendingIpv6 = mutableMapOf<String, ArrayDeque<ByteArray>>()
-    private var pendingIpv6Count = 0
-    private var pendingIpv6Bytes = 0
-    private val lastNeighborSolicitation = ConcurrentHashMap<String, Long>()
-    private val multicastSubscribed = ConcurrentHashMap.newKeySet<Long>()
+    private val contexts = ConcurrentHashMap<Long, NetworkContext>()
+    private val underlayPacketBudget = PacketWorkBudget(512, 4L * 1024 * 1024)
+    private val pendingNeighborBudget = PacketWorkBudget(512, 4L * 1024 * 1024)
     private val packetDiagnosticKeys = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var networkIdText = ""
-    @Volatile private var networkId = 0L
+    @Volatile private var targets = NetworkTargets()
+    // Changed under lifecycleLock. Includes member/config changes and policy changes.
+    private var routingRevision = 0L
+    private var scheduledTunSession: Long? = null
     private val coreHandle = CoreHandleSlot()
-    @Volatile private var tun: ParcelFileDescriptor? = null
-    @Volatile private var tunInput: FileInputStream? = null
-    @Volatile private var tunOutput: FileOutputStream? = null
+    @Volatile private var appliedTun: AppliedTun? = null
     @Volatile private var udp: DatagramSocket? = null
     @Volatile private var udpChannel: DatagramChannel? = null
     @Volatile private var udpSelector: Selector? = null
@@ -183,8 +170,6 @@ class ZeroTierVpnService : VpnService() {
     @Volatile private var lastBoundNetwork: Network? = null
     @Volatile private var activeUnderlayWasLost = false
     @Volatile private var lastWireFailureCategory: String? = null
-    @Volatile private var config: NetworkConfig? = null
-    @Volatile private var tunReader: Thread? = null
     @Volatile private var udpReader: Thread? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var networkRecovery: NetworkRecoveryManager<UnderlayCandidate>? = null
@@ -206,88 +191,63 @@ class ZeroTierVpnService : VpnService() {
                 startId,
             )
             ACTION_DEORBIT -> requestDeorbit(intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(), startId)
-            ACTION_CONNECT -> {
-                val requested = intent.getStringExtra(EXTRA_NETWORK_ID).orEmpty()
-                val requestId = intent.getLongExtra(EXTRA_CONNECT_REQUEST_ID, 0L)
-                val normalized = normalizeNetworkId(requested)
-                if (normalized == null) {
-                    publish("Failed", "Invalid ZeroTier network ID")
-                    if (!TunnelState.state.value.tunnelActive) stopSelf(startId)
-                    return START_NOT_STICKY
-                }
-                val previous = TunnelState.state.value
-                if (previous.switchingNetwork && previous.switchingToNetworkId == normalized &&
-                    !previous.needsConnectionRetry()
-                ) {
-                    TunnelState.update {
-                        it.copy(connectRequestId = requestId.takeIf { id -> id > 0L } ?: it.connectRequestId)
-                    }
-                    return START_NOT_STICKY
-                }
-                if (previous.tunnelActive && previous.networkId == normalized && !previous.switchingNetwork &&
-                    !previous.needsConnectionRetry()
-                ) {
-                    TunnelState.update {
-                        it.copy(connectRequestId = requestId.takeIf { id -> id > 0L } ?: it.connectRequestId)
-                    }
-                    return START_NOT_STICKY
-                }
-                val switching = previous.tunnelActive && previous.networkId != normalized
-                if (switching) {
-                    TunnelState.update {
-                        it.copy(
-                            status = "Switching network",
-                            detail = "Stopping the previous ZeroTier session",
-                            switchingNetwork = true,
-                            switchingToNetworkId = normalized,
-                        )
-                    }
-                }
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification(
-                        getString(
-                            if (switching) R.string.notification_switching else R.string.notification_starting,
-                        ),
-                    ),
-                )
-                stopTunnel(keepForeground = true, preserveSwitchingNetwork = switching)
-                runCatching { setUnderlyingNetworks(emptyArray()) }
-                    .onFailure { DiagnosticLog.append("Could not clear VPN underlying network: ${it.message}") }
-                networkIdText = normalized
-                networkId = networkIdText.toULong(16).toLong()
-                synchronized(lifecycleLock) { stopping.set(false) }
-                publish(
-                    if (switching) "Switching network" else "Starting",
-                    if (switching) "Joining the selected ZeroTier network" else "Initializing ZeroTier node",
-                ) {
-                    it.copy(
-                        tunnelActive = true,
-                        networkId = normalized,
-                        networkName = "",
-                        switchingNetwork = switching,
-                        switchingToNetworkId = if (switching) normalized else "",
-                        connectRequestId = requestId.takeIf { id -> id > 0L } ?: it.connectRequestId,
-                        nodeReady = false,
-                        nodeState = NodeState.STARTING,
-                        networkState = VirtualNetworkState.IDLE,
-                        lastError = null,
-                        underlayTransport = null,
-                        dnsServers = emptyList(),
-                        dnsDomain = "",
-                    )
-                }
-                try {
-                    startTunnel()
-                } catch (exception: Exception) {
-                    publish("Failed", exception.message ?: "Unable to start the tunnel") {
-                        it.copy(switchingNetwork = false, switchingToNetworkId = "")
-                    }
-                    stopTunnel()
-                }
-            }
+            ACTION_CONNECT -> startOrSyncNetworks(intent, startId)
+            ACTION_SYNC_NETWORKS -> syncNetworks(intent, startId)
         }
         return START_NOT_STICKY
+    }
+
+    private fun startOrSyncNetworks(intent: Intent, startId: Int) {
+        val profile = NetworkProfileStore.read(this)
+        val desired = profile.enabledNetworkIds.map { it.toULong(16).toLong() }.toSet()
+        val requestId = intent.getLongExtra(EXTRA_CONNECT_REQUEST_ID, 0L)
+        if (TunnelState.state.value.tunnelActive && !stopping.get()) {
+            syncNetworks(intent, startId)
+            TunnelState.update { it.copy(connectRequestId = maxOf(it.connectRequestId, requestId)) }
+            return
+        }
+        if (desired.isEmpty()) {
+            TunnelState.update { it.copy(connectRequestId = maxOf(it.connectRequestId, requestId)) }
+            stopSelf(startId)
+            return
+        }
+        startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
+        synchronized(lifecycleLock) {
+            sessionGeneration.incrementAndGet()
+            targets = NetworkTargets(desired, profile.routeRules)
+            stopping.set(false)
+            publish("Starting", "Initializing ZeroTier node for ${desired.size} target network(s)") {
+                it.copy(
+                    tunnelActive = true,
+                    nodeState = NodeState.STARTING,
+                    targetNetworkIds = targets.textIds,
+                    connectRequestId = maxOf(it.connectRequestId, requestId),
+                )
+            }
+        }
+        startTunnel()
+    }
+
+    private fun syncNetworks(intent: Intent, startId: Int) {
+        val profile = NetworkProfileStore.read(this)
+        val requested = profile.enabledNetworkIds.map { it.toULong(16).toLong() }.toSet()
+        val requestId = intent.getLongExtra(EXTRA_SYNC_REQUEST_ID, 0L)
+        val retryId = intent.getStringExtra(EXTRA_NETWORK_ID)?.toULongOrNull(16)?.toLong()
+        val session = synchronized(lifecycleLock) {
+            if (stopping.get() || !TunnelState.state.value.tunnelActive) {
+                acknowledgeSync(requestId)
+                stopSelf(startId)
+                return
+            }
+            targets = NetworkTargets(requested, profile.routeRules, maxOf(targets.syncRequestId, requestId))
+            routingRevision++
+            TunnelState.update { it.copy(targetNetworkIds = targets.textIds) }
+            sessionGeneration.get()
+        }
+        executeCoreTask {
+            val handle = coreHandle.get()
+            if (isCurrentCore(session, handle)) reconcileMembership(session, handle, retryId)
+        }
     }
 
     private fun startTunnel() {
@@ -321,22 +281,7 @@ class ZeroTierVpnService : VpnService() {
                 restoreMoonSeeds(handle, session)
                 observeNetworks(session, handle)
                 if (!isCurrentCore(session, handle)) return@executeCoreTask
-                val joinResult = NativeCore.join(handle, networkIdText)
-                TunnelState.update { current ->
-                    if (isCurrentCore(session, handle)) current.copy(
-                        networkState = if (joinResult == 0) VirtualNetworkState.JOINING else VirtualNetworkState.JOIN_FAILED,
-                        switchingNetwork = joinResult == 0 && current.switchingNetwork,
-                        switchingToNetworkId = if (joinResult == 0) current.switchingToNetworkId else "",
-                    ) else current
-                }
-                publishForCoreIf(
-                    session,
-                    handle,
-                    "Requesting configuration",
-                    "Joining ZeroTier network",
-                    shouldPublish = { it.status == "Starting" },
-                )
-                if (joinResult == 0) scheduleNetworkConfigReminder(session, handle)
+                reconcileMembership(session, handle)
                 schedulePeerRefresh(session, handle)
             } catch (exception: Exception) {
                 if (isCurrentSession(session)) {
@@ -637,37 +582,24 @@ class ZeroTierVpnService : VpnService() {
             }
         }
 
-        override fun onNetworkConfig(networkId: Long, operation: Int, status: Int, configJson: String): Int {
+        override fun onNetworkConfig(networkId: Long, revision: Long, operation: Int, status: Int, configJson: String): Int {
             if (!isCurrent()) return 0
-            val parsedConfig = if (operation == 3 || operation == 4) {
-                null
-            } else {
-                try {
-                    NetworkConfig.parse(configJson)
-                } catch (_: Exception) {
-                    executePacketTask {
-                        publishForCore(session, handle, "Configuration error", "Invalid network configuration")
-                    }
-                    return 22
-                }
+            val context = contexts[networkId] ?: return 0
+            if (operation == 3 || operation == 4) {
+                updateNetworkConfig(session, handle, context, null, null, VirtualNetworkState.PENDING)
+                return 0
             }
-            // Core consumes this return value as the virtual port configuration result.
-            // Run Binder/TUN work elsewhere, then return the completed result to Core.
-            val task = FutureTask<Int> {
-                applyNetworkConfig(session, handle, networkId, operation, status, parsedConfig)
+            val config = runCatching { NetworkConfig.parse(configJson) }.getOrNull()
+            if (config == null || config.networkId != networkId || config.status != status) {
+                updateNetworkConfig(session, handle, context, null, null, VirtualNetworkState.CONFIG_ERROR, "Invalid Core configuration")
+                return 22
             }
-            return try {
-                networkConfigExecutor.execute(task)
-                task.get()
-            } catch (_: RejectedExecutionException) {
-                5
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                5
-            } catch (exception: ExecutionException) {
-                DiagnosticLog.append("Network config callback failed: ${exception.cause?.message ?: exception.message}")
-                22
-            }
+            // The exported multicast list echoes our local subscriptions. It is not a controller
+            // policy change and must not invalidate a working port or route snapshot.
+            updateNetworkConfig(session, handle, context, config.copy(multicast = emptyList()), revision, networkStateFor(status), statusError(status))
+            // Accept the virtual port configuration, not a claim that Android has installed it.
+            // Binder work and multicast JNI run later, never synchronously from this callback.
+            return 0
         }
 
         override fun onNodeEvent(eventType: Int, message: String) {
@@ -866,8 +798,8 @@ class ZeroTierVpnService : VpnService() {
                         val address = remote.address.address.copyOf()
                         val payload = bytes.copyOf(length)
                         val port = remote.port
-                        if (!enqueuePacketWork(session, handle, length) {
-                                if (isCurrentCore(session, handle)) {
+                        if (!enqueuePacketWork(session, handle, underlayPacketBudget, length) {
+                                if (isCurrentCore(session, handle) && udpChannel === channel) {
                                     NativeCore.processWirePacket(handle, address, port, payload)
                                 }
                             }
@@ -928,7 +860,7 @@ class ZeroTierVpnService : VpnService() {
         attempt: Int = 0,
     ) {
         mainHandler.post {
-            if (!isCurrentCore(session, handle) || tun == null) return@post
+            if (!isCurrentCore(session, handle) || appliedTun == null) return@post
             if (socketNetwork != networks.firstOrNull()) return@post
             val updated = runCatching { setUnderlyingNetworks(networks) }.getOrElse {
                 DiagnosticLog.append("Could not update VPN underlying network: ${it.message}")
@@ -1022,15 +954,12 @@ class ZeroTierVpnService : VpnService() {
                         TunnelState.update { current ->
                             if (isCurrentCore(session, handle) && sequence > current.recoveryPhaseSequence) {
                                 phaseApplied = true
-                                val updated = current.copy(recoveryPhase = phase, recoveryPhaseSequence = sequence)
-                                if (phase == NetworkRecoveryPhase.READY && updated.switchingNetwork &&
-                                    updated.networkState == VirtualNetworkState.AUTHORIZED &&
-                                    updated.networkId == updated.switchingToNetworkId
-                                ) {
-                                    updated.copy(switchingNetwork = false, switchingToNetworkId = "")
-                                } else {
-                                    updated
-                                }
+                                val restored = phase == NetworkRecoveryPhase.READY && current.rebuildingUnderlay
+                                current.copy(
+                                    recoveryPhase = phase,
+                                    recoveryPhaseSequence = sequence,
+                                    rebuildingUnderlay = current.rebuildingUnderlay && !restored,
+                                )
                             } else {
                                 phaseApplied = false
                                 current
@@ -1054,7 +983,7 @@ class ZeroTierVpnService : VpnService() {
                                 ) { current ->
                                     when {
                                         current.status != "Degraded" -> null
-                                        current.networkState == VirtualNetworkState.AUTHORIZED -> "Connected"
+                                        current.networks.values.any { it.installed } -> "Connected"
                                         else -> "Requesting configuration"
                                     }
                                 }
@@ -1414,7 +1343,8 @@ class ZeroTierVpnService : VpnService() {
                                 tunnelActive = true,
                                 nodeReady = false,
                                 nodeState = NodeState.STARTING,
-                                networkState = VirtualNetworkState.IDLE,
+                                targetNetworkIds = targets.textIds,
+                                rebuildingUnderlay = true,
                                 underlayTransport = null,
                             )
                         }
@@ -1446,36 +1376,16 @@ class ZeroTierVpnService : VpnService() {
      * this node. Surface that wait instead of leaving the UI in a generic "connecting"
      * state forever.
      */
-    private fun scheduleNetworkConfigReminder(session: Long, handle: Long) {
+    private fun scheduleNetworkConfigReminder(session: Long, handle: Long, context: NetworkContext) {
         try {
             recoveryExecutor.schedule({
-                if (!isCurrentCore(session, handle)) return@schedule
-                var waitingForConfig = false
-                TunnelState.update { current ->
-                    val transportSettled = current.recoveryPhase == NetworkRecoveryPhase.READY ||
-                        current.recoveryPhase == NetworkRecoveryPhase.STOPPED
-                    if (isCurrentCore(session, handle) &&
-                        current.networkState == VirtualNetworkState.JOINING &&
-                        transportSettled &&
-                        current.status != "Offline" &&
-                        current.status != "Reconnecting"
-                    ) {
-                        waitingForConfig = true
-                        current.copy(networkState = VirtualNetworkState.PENDING)
-                    } else {
-                        waitingForConfig = false
-                        current
-                    }
+                synchronized(lifecycleLock) {
+                    if (!isCurrentContext(session, handle, context) || context.state != VirtualNetworkState.JOINING) return@schedule
+                    context.state = VirtualNetworkState.PENDING
+                    DiagnosticLog.append("${context.text}: waiting for network configuration or controller authorization")
+                    routingRevision++
                 }
-                if (waitingForConfig) {
-                    publishForCoreIf(
-                        session,
-                        handle,
-                        "Requesting configuration",
-                        "No network configuration received yet; this node may need to be authorized",
-                        shouldPublish = { it.networkState == VirtualNetworkState.PENDING },
-                    )
-                }
+                scheduleTunUpdate(session, handle)
             }, NETWORK_CONFIG_REMINDER_MILLIS, TimeUnit.MILLISECONDS)
         } catch (_: RejectedExecutionException) {
         }
@@ -1484,6 +1394,7 @@ class ZeroTierVpnService : VpnService() {
     private fun refreshPeers(session: Long, handle: Long) {
         executeCoreTask {
             if (!isCurrentCore(session, handle)) return@executeCoreTask
+            contexts.values.forEach { it.configured?.port?.expirePending() }
             val lines = runCatching { NativeCore.peers(handle) }.getOrNull()
             if (!isCurrentCore(session, handle)) return@executeCoreTask
             if (lines == null) {
@@ -1501,99 +1412,135 @@ class ZeroTierVpnService : VpnService() {
         }
     }
 
-    private fun applyNetworkConfig(
+    private class TunLink(
+        private val descriptor: ParcelFileDescriptor,
+        private val cancelReader: ParcelFileDescriptor,
+        private val cancelWriter: ParcelFileDescriptor,
+    ) {
+        val fd get() = descriptor.fileDescriptor
+        val cancelFd get() = cancelReader.fileDescriptor
+        @Volatile var alive = true
+        private var readerStarted = false
+
+        fun startReader(session: Long, read: () -> Unit) {
+            thread(name = "ZeroTier-tun-$session") {
+                try { read() } finally { runCatching { cancelReader.close() } }
+            }
+            readerStarted = true
+        }
+
+        fun close() {
+            alive = false
+            // HUP on the private cancellation pipe wakes the TUN poll without periodic polling.
+            runCatching { cancelWriter.close() }
+            runCatching { descriptor.close() }
+            if (!readerStarted) runCatching { cancelReader.close() }
+        }
+    }
+
+    /** The object identity gates queued reads, writes, frames and neighbor-resolution work. */
+    private class AppliedTun(
+        val link: TunLink,
+        val plan: MultiNetworkRoutingPlan,
+        val ports: Map<Long, ConfiguredNetwork>,
+        // If establish fails, only dispatch where the old installation and new policy agree.
+        val filter: MultiNetworkRoutingPlan? = null,
+    )
+
+    private var reconciledTargets: NetworkTargets? = null
+
+    private fun isCurrentContext(session: Long, handle: Long, context: NetworkContext): Boolean =
+        isCurrentCore(session, handle) && contexts[context.id] === context
+
+    private fun reconcileMembership(session: Long, handle: Long, retryId: Long? = null) {
+        val desired = targets
+        val retry = retryId?.takeIf { id ->
+            contexts[id]?.state?.let { it != VirtualNetworkState.AUTHORIZED && it != VirtualNetworkState.JOINING } == true
+        }
+        val changes = membershipChanges(desired.ids, contexts.keys.toSet(), setOfNotNull(retry))
+        for (id in changes.leave) {
+            val context = contexts[id] ?: continue
+            val oldPort = synchronized(lifecycleLock) {
+                if (!isCurrentContext(session, handle, context)) return
+                if (id in targets.ids && id != retry) return@synchronized null
+                context.state = VirtualNetworkState.LEAVING
+                context.error = null
+                routingRevision++
+                context.configured.also { context.configured = null }
+            }
+            if (context.state != VirtualNetworkState.LEAVING) continue
+            oldPort?.port?.close()
+            val result = runCatching { NativeCore.leave(handle, context.text) }.getOrDefault(-1)
+            synchronized(lifecycleLock) {
+                if (!isCurrentContext(session, handle, context)) return
+                if (result == 0) {
+                    contexts.remove(id, context)
+                } else {
+                    context.state = VirtualNetworkState.LEAVE_FAILED
+                    context.error = "Core Leave failed ($result)"
+                }
+                routingRevision++
+                DiagnosticLog.append("${context.text}: ${context.error ?: "left ZeroTier network"}")
+            }
+        }
+        for (id in changes.join) {
+            val context = synchronized(lifecycleLock) {
+                if (!isCurrentCore(session, handle)) return
+                if (id !in targets.ids || contexts.containsKey(id)) null else NetworkContext(id).also {
+                    contexts[id] = it
+                    routingRevision++
+                }
+            } ?: continue
+            DiagnosticLog.append("${context.text}: joining ZeroTier network")
+            // Join may call onNetworkConfig synchronously; the context must already exist.
+            val result = runCatching { NativeCore.join(handle, context.text) }.getOrDefault(-1)
+            if (result == 0) {
+                scheduleNetworkConfigReminder(session, handle, context)
+            } else {
+                updateNetworkConfig(session, handle, context, null, null, VirtualNetworkState.JOIN_FAILED, "Core Join failed ($result)")
+            }
+        }
+        synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle)) return
+            if (targets === desired) reconciledTargets = desired
+            routingRevision++
+        }
+        scheduleTunUpdate(session, handle)
+    }
+
+    private fun updateNetworkConfig(
         session: Long,
         handle: Long,
-        networkId: Long,
-        operation: Int,
-        status: Int,
-        parsedConfig: NetworkConfig?,
-    ): Int {
-        if (!isCurrentCore(session, handle) || networkId != this.networkId) return 0
-        if (operation == 3 || operation == 4) {
-            if (!setConfigForCore(session, handle, null)) return 0
-            closeTunInterface(session, handle)
-            updateStateForCore(session, handle) {
-                it.copy(
-                    assignedAddresses = emptyList(),
-                    activeRoutes = emptyList(),
-                    dnsServers = emptyList(),
-                    dnsDomain = "",
-                    networkState = if (operation == 4) VirtualNetworkState.LEFT else VirtualNetworkState.PENDING,
-                )
+        context: NetworkContext,
+        config: NetworkConfig?,
+        nativeRevision: Long?,
+        state: VirtualNetworkState,
+        error: String? = null,
+    ) {
+        val retired = synchronized(lifecycleLock) {
+            if (!isCurrentContext(session, handle, context) || context.id !in targets.ids ||
+                context.state == VirtualNetworkState.LEAVING || context.state == VirtualNetworkState.LEAVE_FAILED
+            ) return
+            val old = context.configured
+            val new = if (state == VirtualNetworkState.AUTHORIZED && config != null && nativeRevision != null) {
+                if (old != null && old.config == config) {
+                    old.revision = nativeRevision
+                    old
+                } else ConfiguredNetwork(nativeRevision, NetworkPort(config, pendingNeighborBudget))
+            } else null
+            if (old === new && context.offered == config && context.state == state && context.error == error) return
+            context.configured = new
+            context.offered = config
+            if (context.state != state || context.error != error) {
+                DiagnosticLog.append("${context.text}: ${state.name}${error?.let { ": $it" }.orEmpty()}")
             }
-            if (operation == 4) {
-                publishForCore(session, handle, "Disconnected", "Left ZeroTier network") {
-                    it.copy(networkName = "", assignedAddresses = emptyList(), activeRoutes = emptyList())
-                }
-            }
-            return 0
+            context.state = state
+            context.error = error
+            routingRevision++
+            old?.port?.takeUnless { it === new?.port }
         }
-        return try {
-            val updated = parsedConfig ?: return 22
-            if (!isCurrentCore(session, handle)) return 0
-            if (updated.status == 1) {
-                val activeRoutes = effectiveRoutes(updated)
-                if (requiresTunUpdate(config, updated)) {
-                    if (!applyVpnConfig(session, handle, updated)) return 0
-                } else if (!setConfigForCore(session, handle, updated)) {
-                    return 0
-                }
-                if (!isCurrentCore(session, handle)) return 0
-                subscribeNetworkGroups(updated, session, handle)
-                publishForCore(session, handle, "Connected", "Authorized virtual network") {
-                    it.copy(
-                        networkId = networkIdText,
-                        networkName = updated.name,
-                        networkState = VirtualNetworkState.AUTHORIZED,
-                        switchingNetwork = it.switchingNetwork &&
-                            !(it.switchingToNetworkId == networkIdText &&
-                                it.recoveryPhase in setOf(NetworkRecoveryPhase.READY, NetworkRecoveryPhase.STOPPED)),
-                        switchingToNetworkId = if (it.switchingToNetworkId == networkIdText &&
-                            it.recoveryPhase in setOf(NetworkRecoveryPhase.READY, NetworkRecoveryPhase.STOPPED)
-                        ) "" else it.switchingToNetworkId,
-                        assignedAddresses = updated.addresses.map { address -> "${address.address}/${address.prefix}" },
-                        activeRoutes = activeRoutes.map { route ->
-                            "${route.address}/${route.prefix} via ${route.gateway ?: "direct"}"
-                        },
-                        dnsServers = updated.dnsServers,
-                        dnsDomain = updated.dnsDomain,
-                    )
-                }
-            } else {
-                if (!setConfigForCore(session, handle, null)) return 0
-                closeTunInterface(session, handle)
-                publishForCore(session, handle, statusText(updated.status), "Waiting for network authorization") {
-                    it.copy(
-                        networkId = networkIdText,
-                        networkName = updated.name,
-                        networkState = networkStateFor(updated.status),
-                        switchingNetwork = false,
-                        switchingToNetworkId = "",
-                        assignedAddresses = emptyList(),
-                        activeRoutes = emptyList(),
-                        dnsServers = emptyList(),
-                        dnsDomain = "",
-                    )
-                }
-            }
-            0
-        } catch (exception: Exception) {
-            if (!setConfigForCore(session, handle, null)) return 0
-            closeTunInterface(session, handle)
-            publishForCore(session, handle, "Configuration error", exception.message ?: "Invalid network configuration") {
-                it.copy(
-                    assignedAddresses = emptyList(),
-                    activeRoutes = emptyList(),
-                    dnsServers = emptyList(),
-                    dnsDomain = "",
-                    networkState = VirtualNetworkState.CONFIG_ERROR,
-                    switchingNetwork = false,
-                    switchingToNetworkId = "",
-                )
-            }
-            22
-        }
+        retired?.close()
+        scheduleTunUpdate(session, handle)
     }
 
     private fun networkStateFor(status: Int): VirtualNetworkState = when (status) {
@@ -1606,418 +1553,303 @@ class ZeroTierVpnService : VpnService() {
         else -> VirtualNetworkState.PENDING
     }
 
-    private fun effectiveRoutes(config: NetworkConfig): List<RouteConfig> =
-        config.routes.ifEmpty { config.addresses.map { RouteConfig(it.address, it.prefix) } }
+    private fun statusError(status: Int): String? = when (status) {
+        2 -> "Core reports access denied"
+        3 -> "Core reports network not found"
+        4 -> "Core reports virtual port error"
+        5 -> "Core reports client too old"
+        6 -> "Core reports authentication required"
+        else -> null
+    }
 
-    private fun requiresTunUpdate(current: NetworkConfig?, updated: NetworkConfig): Boolean =
-        current == null ||
-                current.addresses != updated.addresses ||
-                effectiveRoutes(current) != effectiveRoutes(updated) ||
-                current.dnsServers != updated.dnsServers ||
-                current.dnsDomain != updated.dnsDomain ||
-                current.mtu != updated.mtu
+    private fun scheduleTunUpdate(session: Long, handle: Long) {
+        synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle) || scheduledTunSession == session) return
+            scheduledTunSession = session
+            mainHandler.postDelayed({
+                if (!isCurrentCore(session, handle)) return@postDelayed
+                try {
+                    networkConfigExecutor.execute {
+                        val revision = synchronized(lifecycleLock) { routingRevision }
+                        try {
+                            rebuildTun(session, handle)
+                        } finally {
+                            synchronized(lifecycleLock) {
+                                if (scheduledTunSession == session) {
+                                    scheduledTunSession = null
+                                    if (routingRevision != revision) scheduleTunUpdate(session, handle)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                }
+            }, TUN_UPDATE_WINDOW_MILLIS)
+        }
+    }
 
-    private fun applyVpnConfig(session: Long, handle: Long, config: NetworkConfig): Boolean {
-        val builder = Builder()
-            .setSession("Lunavane")
-            .setMtu(config.mtu.coerceIn(576, 9000))
-            .setUnderlyingNetworks(socketNetwork?.let { arrayOf(it) } ?: emptyArray())
-            .setBlocking(true)
-        for (address in config.addresses) {
-            builder.addAddress(address.address, address.prefix.coerceIn(1, if (address.address.contains(':')) 128 else 32))
+    private data class TunInputs(
+        val revision: Long,
+        val desired: NetworkTargets,
+        val ports: Map<Long, ConfiguredNetwork>,
+    )
+
+    private fun rebuildTun(session: Long, handle: Long) {
+        val inputs = synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle)) return
+            TunInputs(
+                routingRevision,
+                targets,
+                contexts.values.filter { it.id in targets.ids }.mapNotNull { context ->
+                    context.configured?.let { context.id to it }
+                }.toMap(),
+            )
         }
-        effectiveRoutes(config).forEach { route ->
-            builder.addRoute(route.address, route.prefix.coerceIn(0, if (route.address.contains(':')) 128 else 32))
+        val plan = MultiNetworkRouting.build(inputs.ports.values.map { it.config }, inputs.desired.routeRules)
+        synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle) || routingRevision != inputs.revision) return
         }
-        config.dnsServers.forEach(builder::addDnsServer)
-        if (config.dnsDomain.isNotBlank()) builder.addSearchDomain(config.dnsDomain)
-        builder.addDisallowedApplication(packageName)
-        val descriptor = builder.establish() ?: error("Android did not establish the VPN interface")
-        val installed = synchronized(tunOutputLock) {
+        var applyError: String? = null
+        var newLink: TunLink? = null
+        val old = appliedTun
+        // Only the config executor calls establish. Do not hold a service lock across Binder.
+        val selected = try {
+            when {
+                plan.tun.addresses.isEmpty() -> null
+                old?.link?.alive == true && sameAndroidTunSettings(old.plan.tun, plan.tun) -> {
+                    if (old.ports == inputs.ports && old.plan.rules == plan.rules && old.filter == null) old
+                    else AppliedTun(old.link, plan, inputs.ports)
+                }
+                else -> {
+                    openTunLink(plan.tun).also { newLink = it }
+                        .let { AppliedTun(it, plan, inputs.ports) }
+                }
+            }
+        } catch (exception: Exception) {
+            applyError = exception.message ?: "Android rejected the merged TUN configuration"
+            old?.takeIf { it.link.alive }?.let { AppliedTun(it.link, it.plan, it.ports, plan) }
+        }
+        synchronized(tunOutputLock) {
             synchronized(lifecycleLock) {
                 if (!isCurrentCore(session, handle)) {
-                    runCatching { descriptor.close() }
-                    false
-                } else {
-                    closeTunInterfaceLocked()
-                    tun = descriptor
-                    val input = FileInputStream(descriptor.fileDescriptor)
-                    tunInput = input
-                    tunOutput = FileOutputStream(descriptor.fileDescriptor)
-                    this.config = config
-                    tunReader = thread(name = "ZeroTier-tun-$session") { readTunPackets(input, session, handle) }
-                    true
+                    newLink?.close()
+                    return
                 }
+                appliedTun = selected
+                if (routingRevision == inputs.revision) publishNetworks(plan, selected, applyError, session)
+            }
+            if (old?.link !== selected?.link) {
+                old?.link?.close()
+                if (newLink != null) {
+                    val link = checkNotNull(newLink)
+                    val spec = plan.tun
+                    DiagnosticLog.append("TUN applied: ${spec.addresses.size} addresses, ${spec.routes.size} routes, ${spec.dnsServers.size} DNS servers, MTU ${spec.mtu}")
+                    link.startReader(session) { readTunPackets(link, session, handle) }
+                } else if (old != null) {
+                    DiagnosticLog.append("TUN removed: no usable network addresses")
+                }
+            } else if (old !== selected) {
+                DiagnosticLog.append("Updated ZeroTier route dispatch without replacing Android TUN")
             }
         }
-        if (installed && isCurrentCore(session, handle)) {
-            val underlying = socketNetwork?.let { arrayOf(it) } ?: emptyArray()
-            updateUnderlyingNetworksForCore(session, handle, underlying)
+        if (newLink != null) {
+            updateUnderlyingNetworksForCore(session, handle, socketNetwork?.let { arrayOf(it) } ?: emptyArray())
         }
-        return installed
+        executeCoreTask { syncMulticast(session, handle) }
     }
 
-    private fun closeTunInterface(session: Long? = null, handle: Long? = null) {
-        synchronized(tunOutputLock) {
-            if (session != null && handle != null && !isCurrentCore(session, handle)) return
-            closeTunInterfaceLocked()
-        }
-    }
-
-    private fun closeTunInterfaceLocked() {
-        val reader = tunReader
-        tunReader = null
-        val input = tunInput
-        val output = tunOutput
-        val descriptor = tun
-        tunInput = null
-        tunOutput = null
-        tun = null
-        runCatching { input?.close() }
-        runCatching { output?.close() }
-        runCatching { descriptor?.close() }
-        reader?.interrupt()
-    }
-
-    private fun subscribeNetworkGroups(config: NetworkConfig, session: Long, handle: Long) {
-        config.multicast.forEach { subscribe(it.mac, it.adi, session, handle) }
-        val ipv4Addresses = config.addresses.filterNot { it.address.contains(':') }.mapNotNull {
-            runCatching { InetAddress.getByName(it.address).address }.getOrNull()
-        }
-        ipv4Addresses.forEach { address ->
-            val adi = ByteBuffer.wrap(address).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xffffffffL
-            subscribe(BROADCAST_MAC, adi, session, handle)
-        }
-        config.addresses.filter { it.address.contains(':') }.mapNotNull { ipv6Bytes(it.address) }.forEach { address ->
-            subscribe(ipv6MulticastMac(solicitedNodeAddress(address)), 0, session, handle)
+    private fun openTunLink(spec: TunSpecification): TunLink {
+        val (cancelReader, cancelWriter) = ParcelFileDescriptor.createPipe()
+        return try {
+            TunLink(establishTun(spec), cancelReader, cancelWriter)
+        } catch (exception: Exception) {
+            runCatching { cancelReader.close() }
+            runCatching { cancelWriter.close() }
+            throw exception
         }
     }
 
-    private fun subscribe(
-        mac: Long,
-        adi: Long,
-        session: Long = sessionGeneration.get(),
-        handle: Long = coreHandle.get(),
-    ) {
-        val key = (mac * 0x9e3779b97f4a7c15UL.toLong()) xor adi
-        if (!multicastSubscribed.add(key)) return
-        executeCoreTask {
-            if (!isCurrentCore(session, handle)) {
-                multicastSubscribed.remove(key)
-                return@executeCoreTask
+    private fun establishTun(spec: TunSpecification): ParcelFileDescriptor {
+        val builder = Builder()
+            .setSession("Lunavane")
+            .setMtu(spec.mtu)
+            .setUnderlyingNetworks(socketNetwork?.let { arrayOf(it) } ?: emptyArray())
+            .setBlocking(false)
+        spec.addresses.forEach { builder.addAddress(InetAddress.getByAddress(it.address.toByteArray()), it.prefixLength) }
+        spec.routes.forEach { builder.addRoute(InetAddress.getByAddress(it.address.toByteArray()), it.prefixLength) }
+        spec.dnsServers.forEach { builder.addDnsServer(InetAddress.getByAddress(it.toByteArray())) }
+        if (spec.dnsDomain.isNotBlank()) builder.addSearchDomain(spec.dnsDomain)
+        builder.addDisallowedApplication(packageName)
+        return builder.establish() ?: error("Android did not establish the VPN interface")
+    }
+
+    private fun closeTunInterface() = synchronized(tunOutputLock) {
+        val old = appliedTun
+        appliedTun = null
+        old?.link?.close()
+    }
+
+    private fun routeText(route: RouteConfig): String = "${route.address}/${route.prefix} via ${route.gateway ?: "direct"}"
+
+    /** Called at the installation boundary, with lifecycleLock held. */
+    private fun publishNetworks(plan: MultiNetworkRoutingPlan, applied: AppliedTun?, error: String?, session: Long) {
+        val actual = applied?.plan
+        val runtime = contexts.values.sortedBy { it.text }.associate { context ->
+            val config = context.offered
+            val candidate = plan.network(context.text)
+            val actualNetwork = applied?.takeIf {
+                context.configured != null && it.ports[context.id] === context.configured && context.id in targets.ids
+            }?.plan?.network(context.text)
+            val filter = applied?.filter
+            val installed = actualNetwork?.addresses.orEmpty().filter { it.applied }.filter { address ->
+                filter?.let { it.destinationOwner(address.address) == context.text } ?: true
             }
-            val result = runCatching {
-                NativeCore.multicastSubscribe(handle, networkId, mac, adi)
+            val routes = actualNetwork?.routes.orEmpty().filter { route ->
+                route.applied && (filter?.network(context.text)?.routes?.any {
+                    it.applied && it.prefix == route.prefix && it.gateway == route.gateway
+                } ?: (filter == null))
             }
-            if (result.getOrNull() != 0) {
-                multicastSubscribed.remove(key)
-                val code = result.getOrNull()?.let { " ($it)" }.orEmpty()
-                DiagnosticLog.append("Multicast subscription failed$code")
+            val networkError = context.error ?: if (context.state == VirtualNetworkState.AUTHORIZED && installed.isEmpty()) {
+                when {
+                    candidate?.addresses?.none { it.applied } != false -> "No usable address in the merged configuration"
+                    error != null -> error
+                    else -> "Network configuration is not installed"
+                }
+            } else null
+            context.text to NetworkRuntimeUiState(
+                networkId = context.text,
+                state = context.state,
+                name = config?.name.orEmpty(),
+                assignedAddresses = config?.addresses.orEmpty().map { "${it.address}/${it.prefix}" },
+                installedAddresses = installed.map { "${it.address}/${it.prefixLength}" },
+                activeRoutes = routes.map { "${it.prefix} via ${it.gateway ?: "direct"}" },
+                offeredRoutes = config?.routes.orEmpty().map(::routeText),
+                dnsServers = config?.dnsServers.orEmpty(),
+                dnsDomain = config?.dnsDomain.orEmpty(),
+                mtu = config?.mtu,
+                installed = installed.isNotEmpty(),
+                error = networkError,
+            )
+        }
+        val acknowledge = if (reconciledTargets === targets) targets.syncRequestId else 0L
+        val previous = TunnelState.state.value
+        val status = when {
+            error != null && applied == null -> "Tunnel error"
+            previous.status == "Offline" ||
+                (previous.status == "Degraded" && previous.recoveryPhase != NetworkRecoveryPhase.READY) -> previous.status
+            previous.recoveryPhase == NetworkRecoveryPhase.EXHAUSTED -> "Degraded"
+            runtime.values.any { it.installed } && previous.recoveryPhase == NetworkRecoveryPhase.READY -> "Connected"
+            else -> "Requesting configuration"
+        }
+        TunnelState.update {
+            it.copy(
+                status = status,
+                detail = error ?: "${runtime.values.count { network -> network.installed }}/${targets.ids.size} target networks installed in TUN",
+                lastError = error.takeIf { applied == null },
+                tunConfigurationError = error,
+                networks = runtime,
+                targetNetworkIds = targets.textIds,
+                routeConflicts = plan.conflicts,
+                networkSyncRequestId = maxOf(it.networkSyncRequestId, acknowledge),
+                dnsServers = actual?.tun?.dnsServers.orEmpty().map { address -> address.toString() },
+                dnsDomain = actual?.tun?.dnsDomain.orEmpty(),
+                tunMtu = actual?.tun?.mtu,
+            )
+        }
+        if (previous.routeConflicts != plan.conflicts) {
+            DiagnosticLog.append("Routing policy: ${plan.conflicts.size} conflict or restriction(s); ${plan.conflicts.count { it.applied }} applied")
+        }
+        if (error != null) DiagnosticLog.append("TUN configuration failed: $error")
+        scheduleNotificationUpdate(session)
+        if (targets.ids.isEmpty() && contexts.isEmpty()) {
+            mainHandler.post {
+                if (isCurrentSession(session) && targets.ids.isEmpty() && contexts.isEmpty()) stopTunnel(expectedSession = session)
             }
         }
     }
 
-    private fun readTunPackets(input: FileInputStream, session: Long, handle: Long) {
+    private fun acknowledgeSync(requestId: Long) {
+        if (requestId > 0L) TunnelState.update { it.copy(networkSyncRequestId = maxOf(it.networkSyncRequestId, requestId)) }
+    }
+
+    private fun readTunPackets(link: TunLink, session: Long, handle: Long) {
         val buffer = ByteArray(65536)
-        while (isCurrentCore(session, handle)) {
-            try {
-                val count = input.read(buffer)
-                if (count <= 0) continue
-                if (!isCurrentCore(session, handle)) break
-                val packet = buffer.copyOf(count)
-                when ((packet[0].toInt() ushr 4) and 0xf) {
-                    4 -> processIpv4Packet(packet, session, handle)
-                    6 -> processIpv6Packet(packet, session, handle)
-                }
+        val poll = arrayOf(
+            StructPollfd().apply { fd = link.fd; events = OsConstants.POLLIN.toShort() },
+            StructPollfd().apply { fd = link.cancelFd; events = OsConstants.POLLIN.toShort() },
+        )
+        while (isCurrentCore(session, handle) && link.alive) {
+            val ready = try {
+                Os.poll(poll, -1)
+            } catch (exception: ErrnoException) {
+                if (exception.errno == OsConstants.EINTR) continue
+                onTunIoFailure(session, handle, link, exception)
+                break
             } catch (exception: IOException) {
-                if (isCurrentCore(session, handle) && tunReader === Thread.currentThread()) {
-                    publishForCore(session, handle, "Tunnel error", exception.message ?: "TUN read failed")
-                }
+                onTunIoFailure(session, handle, link, exception)
                 break
             }
-        }
-    }
-
-    private fun logPacketOnce(key: String, message: String) {
-        if (packetDiagnosticKeys.add(key)) DiagnosticLog.append(message)
-    }
-
-    private fun ipv4Text(value: Long): String =
-        runCatching { InetAddress.getByAddress(u32Bytes(value)).hostAddress }.getOrDefault("unknown")
-
-    private fun queuePendingIpv4(nextHop: Long, packet: ByteArray, session: Long, handle: Long) {
-        synchronized(pendingIpv4) {
-            if (!isCurrentCore(session, handle) ||
-                pendingIpv4Count >= MAX_PENDING_PACKETS ||
-                pendingIpv4Bytes + packet.size > MAX_PENDING_BYTES
-            ) {
-                return
-            }
-            pendingIpv4.getOrPut(nextHop) { ArrayDeque() }.addLast(packet)
-            pendingIpv4Count++
-            pendingIpv4Bytes += packet.size
-        }
-    }
-
-    private fun takePendingIpv4(nextHop: Long): List<ByteArray> = synchronized(pendingIpv4) {
-        val packets = pendingIpv4.remove(nextHop) ?: return@synchronized emptyList()
-        pendingIpv4Count -= packets.size
-        pendingIpv4Bytes -= packets.sumOf(ByteArray::size)
-        packets.toList()
-    }
-
-    private fun queuePendingIpv6(nextHop: String, packet: ByteArray, session: Long, handle: Long) {
-        synchronized(pendingIpv6) {
-            if (!isCurrentCore(session, handle) ||
-                pendingIpv6Count >= MAX_PENDING_PACKETS ||
-                pendingIpv6Bytes + packet.size > MAX_PENDING_BYTES
-            ) {
-                return
-            }
-            pendingIpv6.getOrPut(nextHop) { ArrayDeque() }.addLast(packet)
-            pendingIpv6Count++
-            pendingIpv6Bytes += packet.size
-        }
-    }
-
-    private fun takePendingIpv6(nextHop: String): List<ByteArray> = synchronized(pendingIpv6) {
-        val packets = pendingIpv6.remove(nextHop) ?: return@synchronized emptyList()
-        pendingIpv6Count -= packets.size
-        pendingIpv6Bytes -= packets.sumOf(ByteArray::size)
-        packets.toList()
-    }
-
-    private fun processIpv4Packet(packet: ByteArray, session: Long, handle: Long) {
-        if (!isCurrentCore(session, handle)) return
-        val current = config ?: return
-        if (packet.size < 20) return
-        val destination = u32(packet, 16)
-        val multicast = packet[16].toInt() and 0xf0 == 0xe0
-        val route = current.routes
-            .asSequence()
-            .filter { route -> route.address.indexOf(':') < 0 && ipv4RouteContains(route, destination) }
-            .maxByOrNull(RouteConfig::prefix)
-        val nextHop = route?.gateway?.let(::ipv4Value) ?: destination
-        val routeLabel = route?.let { "${it.address}/${it.prefix} via ${it.gateway ?: "direct"}" }
-        if (routeLabel != null) {
-            logPacketOnce("ipv4-route:$routeLabel", "IPv4 route selected: $routeLabel; next hop ${ipv4Text(nextHop)}")
-        } else {
-            logPacketOnce("ipv4-route-direct", "No matching managed IPv4 route; using destination ${ipv4Text(nextHop)} as next hop")
-        }
-        val destinationMac = when {
-            destination == 0xffffffffL -> BROADCAST_MAC
-            multicast -> ipv4MulticastMac(packet, 16)
-            else -> arpTable[nextHop]
-        }
-        if (destinationMac != null) {
-            if (multicast) subscribe(destinationMac, 0, session, handle)
-            submitFrame(current.mac, destinationMac, IPV4_ETHER_TYPE, packet, session, handle)
-            return
-        }
-
-        val sourceAddress = current.addresses.firstOrNull { !it.address.contains(':') } ?: return
-        val source = runCatching { InetAddress.getByName(sourceAddress.address).address }.getOrNull() ?: return
-        val routeKey = route?.let { "${it.address}/${it.prefix}:${it.gateway}" } ?: "direct"
-        logPacketOnce("ipv4-arp:$routeKey", "Sending ARP request for IPv4 next hop ${ipv4Text(nextHop)}")
-        queuePendingIpv4(nextHop, packet, session, handle)
-        val arp = buildArpRequest(current.mac, source, u32Bytes(nextHop))
-        submitFrame(current.mac, BROADCAST_MAC, ARP_ETHER_TYPE, arp, session, handle)
-    }
-
-    private fun ipv4RouteContains(route: RouteConfig, address: Long): Boolean {
-        val network = ipv4Value(route.address) ?: return false
-        val bits = route.prefix.coerceIn(0, 32)
-        val mask = if (bits == 0) 0L else (0xffffffffL shl (32 - bits)) and 0xffffffffL
-        return (network and mask) == (address and mask)
-    }
-
-    private fun ipv4Value(address: String): Long? = runCatching {
-        val bytes = InetAddress.getByName(address).address
-        if (bytes.size != 4) return null
-        u32(bytes, 0)
-    }.getOrNull()
-
-    private fun processIpv6Packet(packet: ByteArray, session: Long, handle: Long) {
-        if (!isCurrentCore(session, handle)) return
-        val current = config ?: return
-        if (packet.size < 40 || packet[0].toInt() ushr 4 != 6) return
-        val destination = packet.copyOfRange(24, 40)
-        val multicast = destination[0].toInt() and 0xff == 0xff
-        if (multicast) {
-            val destinationMac = ipv6MulticastMac(destination)
-            subscribe(destinationMac, 0, session, handle)
-            submitFrame(current.mac, destinationMac, IPV6_ETHER_TYPE, packet, session, handle)
-            return
-        }
-
-        val route = current.routes
-            .asSequence()
-            .filter { route -> route.address.contains(':') && ipv6RouteContains(route, destination) }
-            .maxByOrNull(RouteConfig::prefix)
-        val nextHop = route?.gateway?.let(::ipv6Bytes) ?: destination
-        val key = ipv6Key(nextHop)
-        val destinationMac = neighborTable[key]
-        if (destinationMac != null) {
-            submitFrame(current.mac, destinationMac, IPV6_ETHER_TYPE, packet, session, handle)
-            return
-        }
-
-        queuePendingIpv6(key, packet, session, handle)
-        val now = System.currentTimeMillis()
-        synchronized(lastNeighborSolicitation) {
-            if (!isCurrentCore(session, handle)) return
-            val previous = lastNeighborSolicitation[key]
-            if (previous == null || now - previous >= 3000) {
-                val source = packet.copyOfRange(8, 24)
-                val solicitation = buildNeighborSolicitation(source, nextHop, current.mac)
-                val solicitationDestination = solicitedNodeAddress(nextHop)
-                val multicastMac = ipv6MulticastMac(solicitationDestination)
-                subscribe(multicastMac, 0, session, handle)
-                submitFrame(current.mac, multicastMac, IPV6_ETHER_TYPE, solicitation, session, handle)
-                lastNeighborSolicitation[key] = now
-            }
-        }
-    }
-
-    private fun ipv6RouteContains(route: RouteConfig, address: ByteArray): Boolean {
-        val network = ipv6Bytes(route.address) ?: return false
-        val bits = route.prefix.coerceIn(0, 128)
-        val fullBytes = bits / 8
-        val remainingBits = bits % 8
-        for (index in 0 until fullBytes) {
-            if (network[index] != address[index]) return false
-        }
-        if (remainingBits == 0) return true
-        val mask = (0xff shl (8 - remainingBits)) and 0xff
-        return (network[fullBytes].toInt() and mask) == (address[fullBytes].toInt() and mask)
-    }
-
-    private fun ipv6Bytes(address: String): ByteArray? = runCatching {
-        InetAddress.getByName(address).address.takeIf { it.size == 16 }
-    }.getOrNull()
-
-    private fun ipv6Key(address: ByteArray): String =
-        address.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-    private fun solicitedNodeAddress(target: ByteArray): ByteArray = ByteArray(16).apply {
-        this[0] = 0xff.toByte()
-        this[1] = 0x02
-        this[11] = 0x01
-        this[12] = 0xff.toByte()
-        target.copyInto(this, 13, 13, 16)
-    }
-
-    private fun buildNeighborSolicitation(source: ByteArray, target: ByteArray, sourceMac: Long): ByteArray {
-        val destination = solicitedNodeAddress(target)
-        val unspecifiedSource = source.all { it == 0.toByte() }
-        val icmp = ByteBuffer.allocate(if (unspecifiedSource) 24 else 32).order(ByteOrder.BIG_ENDIAN).apply {
-            put(135.toByte())
-            put(0)
-            putShort(0)
-            putInt(0)
-            put(target)
-            if (!unspecifiedSource) {
-                put(1)
-                put(1)
-                put(macBytes(sourceMac))
-            }
-        }.array()
-        setIcmpv6Checksum(icmp, source, destination)
-        return buildIpv6Packet(source, destination, icmp)
-    }
-
-    private fun buildNeighborAdvertisement(
-        source: ByteArray,
-        destination: ByteArray,
-        target: ByteArray,
-        sourceMac: Long,
-        solicited: Boolean,
-    ): ByteArray {
-        val icmp = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN).apply {
-            put(136.toByte())
-            put(0)
-            putShort(0)
-            putInt((if (solicited) 0x40000000 else 0) or 0x20000000)
-            put(target)
-            put(2)
-            put(1)
-            put(macBytes(sourceMac))
-        }.array()
-        setIcmpv6Checksum(icmp, source, destination)
-        return buildIpv6Packet(source, destination, icmp)
-    }
-
-    private fun buildIpv6Packet(source: ByteArray, destination: ByteArray, payload: ByteArray): ByteArray =
-        ByteBuffer.allocate(40 + payload.size).order(ByteOrder.BIG_ENDIAN).apply {
-            putInt(0x60000000)
-            putShort(payload.size.toShort())
-            put(58)
-            put(255.toByte())
-            put(source)
-            put(destination)
-            put(payload)
-        }.array()
-
-    private fun setIcmpv6Checksum(icmp: ByteArray, source: ByteArray, destination: ByteArray) {
-        var sum = 0L
-        fun addWords(bytes: ByteArray) {
-            var index = 0
-            while (index + 1 < bytes.size) {
-                sum += ((bytes[index].toInt() and 0xff) shl 8) or (bytes[index + 1].toInt() and 0xff)
-                index += 2
-            }
-            if (index < bytes.size) sum += (bytes[index].toInt() and 0xff) shl 8
-        }
-        addWords(source)
-        addWords(destination)
-        sum += icmp.size.toLong()
-        sum += 58
-        addWords(icmp)
-        while (sum ushr 16 != 0L) sum = (sum and 0xffff) + (sum ushr 16)
-        val checksum = sum.inv().toInt() and 0xffff
-        icmp[2] = (checksum ushr 8).toByte()
-        icmp[3] = checksum.toByte()
-    }
-
-    private fun isNeighborDiscovery(packet: ByteArray): Boolean =
-        packet.size >= 64 && packet[6].toInt() and 0xff == 58 && packet[40].toInt() and 0xff in 133..136
-
-    private fun submitFrame(
-        sourceMac: Long,
-        destinationMac: Long,
-        etherType: Int,
-        packet: ByteArray,
-        session: Long,
-        handle: Long,
-    ) {
-        enqueuePacketWork(session, handle, packet.size) {
-            if (!isCurrentCore(session, handle)) return@enqueuePacketWork
-            val result = NativeCore.processVirtualFrame(handle, networkId, sourceMac, destinationMac, etherType, 0, packet)
-            if (result != 0) {
-                val frameType = when (etherType) {
-                    ARP_ETHER_TYPE -> "ARP"
-                    IPV4_ETHER_TYPE -> "IPv4"
-                    IPV6_ETHER_TYPE -> "IPv6"
-                    else -> "Ethernet"
+            if (ready == 0) continue
+            if (poll[1].revents.toInt() != 0 || !link.alive) break
+            val view = appliedTun?.takeIf { it.link === link } ?: break
+            val count = try {
+                synchronized(tunOutputLock) {
+                    if (appliedTun !== view || !link.alive) continue
+                    Os.read(link.fd, buffer, 0, buffer.size)
                 }
-                logPacketOnce("core-frame:$frameType:$result", "ZeroTier rejected an outgoing $frameType frame ($result)")
+            } catch (exception: ErrnoException) {
+                if (exception.errno == OsConstants.EAGAIN || exception.errno == OsConstants.EINTR) continue
+                onTunIoFailure(session, handle, link, exception)
+                break
+            } catch (exception: IOException) {
+                onTunIoFailure(session, handle, link, exception)
+                break
             }
+            if (count <= 0) {
+                onTunIoFailure(session, handle, link, IOException("TUN closed"))
+                break
+            }
+            if (appliedTun !== view) continue
+            val packet = buffer.copyOf(count)
+            val route = view.plan.routeOutbound(packet)
+            if (route == null) {
+                logPacketOnce("route-no-match", "Dropped TUN packet: no matching route and source ownership")
+                continue
+            }
+            if (view.filter?.let { it.routeOutbound(packet) != route } == true) continue
+            val id = route.networkId.toULong(16).toLong()
+            val context = contexts[id] ?: continue
+            val configured = view.ports[id] ?: continue
+            if (!isCurrentPort(session, handle, context, configured, view)) continue
+            val destination = route.nextHop ?: packetDestination(packet) ?: continue
+            logPacketOnce("${context.text}:dispatch", "Routing TUN packets through ${context.text}")
+            configured.port.outbound(packet, destination.toByteArray(), portIo(session, handle, context, configured, view))
         }
     }
 
-    private fun enqueuePacketWork(session: Long, handle: Long, bytes: Int, action: () -> Unit): Boolean {
-        if (!isCurrentCore(session, handle)) return false
-        val lease = packetWorkBudget.tryAcquire(bytes) ?: return false
-        val scheduled = executeCoreTask {
-            try {
-                action()
-            } finally {
-                lease.release()
-            }
+    private fun onTunIoFailure(session: Long, handle: Long, link: TunLink, error: Exception) {
+        synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle) || appliedTun?.link !== link || !link.alive) return
+            link.alive = false
+            routingRevision++
+            publishForCore(session, handle, "Tunnel error", error.message ?: "TUN I/O failed")
         }
-        if (!scheduled) lease.release()
-        return scheduled
+        // One attempt for this failure; an unsuccessful establish is not retried here.
+        scheduleTunUpdate(session, handle)
     }
+
+    private fun MultiNetworkRoutingPlan.ownsAddress(id: String, ip: IpAddress): Boolean =
+        network(id)?.addresses?.any { it.applied && it.address == ip } == true
+
+    private fun packetDestination(packet: ByteArray): IpAddress? = when (packet.firstOrNull()?.let { (it.toInt() and 0xff) ushr 4 }) {
+        4 -> IpAddress.fromBytes(packet, 16, 4)
+        6 -> IpAddress.fromBytes(packet, 24, 16)
+        else -> null
+    }
+
+    private fun isCurrentPort(session: Long, handle: Long, context: NetworkContext, configured: ConfiguredNetwork, view: AppliedTun): Boolean =
+        appliedTun === view && view.link.alive && context.id in targets.ids &&
+            context.configured === configured && isCurrentContext(session, handle, context)
 
     private fun handleVirtualFrame(
         session: Long,
@@ -2029,178 +1861,155 @@ class ZeroTierVpnService : VpnService() {
         vlanId: Int,
         payload: ByteArray,
     ) {
-        if (networkId != this.networkId || !isCurrentCore(session, handle)) return
-        when (etherType) {
-            ARP_ETHER_TYPE -> handleArp(payload, session, handle)
-            IPV4_ETHER_TYPE -> {
-                if (payload.size >= 20 && (payload[0].toInt() ushr 4) == 4) {
-                    arpTable[u32(payload, 12)] = sourceMac
-                    logPacketOnce("ipv4-core-inbound", "Received an IPv4 frame from ZeroTier")
+        if (vlanId != 0) return
+        val view = appliedTun ?: return
+        val context = contexts[networkId] ?: return
+        val configured = view.ports[networkId] ?: return
+        if (!isCurrentPort(session, handle, context, configured, view)) return
+        configured.port.inbound(sourceMac, destinationMac, etherType, payload, portIo(session, handle, context, configured, view, destinationMac))
+    }
+
+    private fun portIo(
+        session: Long,
+        handle: Long,
+        context: NetworkContext,
+        configured: ConfiguredNetwork,
+        view: AppliedTun,
+        destinationMac: Long? = null,
+    ): NetworkPortIo = object : NetworkPortIo {
+        private fun current() = isCurrentPort(session, handle, context, configured, view)
+
+        override fun isCurrent(): Boolean = current()
+
+        override fun ownsAddress(address: ByteArray): Boolean {
+            val ip = IpAddress.fromBytes(address, 0, address.size) ?: return false
+            return current() && view.plan.ownsAddress(context.text, ip) &&
+                (view.filter?.ownsAddress(context.text, ip) ?: true)
+        }
+
+        override fun logOnce(key: String, message: String) {
+            if (current()) logPacketOnce("${context.text}:$key", "${context.text}: $message")
+        }
+
+        override fun send(destinationMac: Long, etherType: Int, packet: ByteArray) {
+            if (!current()) return
+            if (!enqueuePacketWork(session, handle, context.packetBudget, packet.size) {
+                // Serialize the final epoch check and enqueue into the Core against TUN view replacement.
+                // Core callbacks never acquire tunOutputLock or wait for a service executor.
+                val result = synchronized(tunOutputLock) {
+                    if (!current()) return@enqueuePacketWork
+                    NativeCore.processVirtualFrame(handle, context.id, configured.revision, configured.config.mac, destinationMac, etherType, 0, packet)
                 }
-                writeTun(payload, session, handle)
-            }
-            IPV6_ETHER_TYPE -> handleIpv6Frame(sourceMac, payload, session, handle)
+                if (result != 0) logOnce("frame-rejected", "Core rejected an outgoing virtual frame ($result)")
+            }) logOnce("packet-work-budget", "Dropped outgoing packet: packet work budget full")
         }
-    }
 
-    private fun handleIpv6Frame(sourceMac: Long, packet: ByteArray, session: Long, handle: Long) {
-        if (packet.size < 40 || packet[0].toInt() ushr 4 != 6) return
-        val source = packet.copyOfRange(8, 24)
-        if (isNeighborDiscovery(packet)) {
-            when (packet[40].toInt() and 0xff) {
-                135 -> answerNeighborSolicitation(sourceMac, packet, session, handle)
-                136 -> learnNeighborAdvertisement(sourceMac, packet, session, handle)
-                else -> writeTun(packet, session, handle)
-            }
-            return
-        }
-        if (source.any { it != 0.toByte() }) {
-            val key = ipv6Key(source)
-            neighborTable[key] = sourceMac
-            lastNeighborSolicitation.remove(key)
-            val current = config
-            if (current != null) {
-                takePendingIpv6(key).forEach { pending ->
-                    submitFrame(current.mac, sourceMac, IPV6_ETHER_TYPE, pending, session, handle)
+        override fun deliver(packet: ByteArray) {
+            if (!current()) return
+            val ip = packetDestination(packet) ?: return
+            if (ip.isBroadcast) return // Limited broadcast has no unique inbound owner on a shared TUN.
+            val accepts = if (ip.isMulticast) {
+                fun acceptsGroup(plan: MultiNetworkRoutingPlan): Boolean {
+                    val hasFamily = plan.network(context.text)?.addresses?.any { it.applied && it.address.version == ip.version } == true
+                    return hasFamily && (plan.isOwnMulticast(context.text, ip, destinationMac) ||
+                        (destinationMac != null && MulticastConfig(destinationMac, 0) in context.subscribed))
                 }
+                acceptsGroup(view.plan) && (view.filter?.let(::acceptsGroup) ?: true)
+            } else {
+                view.plan.destinationOwner(ip) == context.text &&
+                    (view.filter == null || view.filter.destinationOwner(ip) == context.text)
             }
-        }
-        writeTun(packet, session, handle)
-    }
-
-    private fun answerNeighborSolicitation(sourceMac: Long, packet: ByteArray, session: Long, handle: Long) {
-        if (packet.size < 64) return
-        val current = config ?: return
-        val target = packet.copyOfRange(48, 64)
-        val ownAddress = current.addresses
-            .asSequence()
-            .filter { it.address.contains(':') }
-            .mapNotNull { ipv6Bytes(it.address) }
-            .firstOrNull { it.contentEquals(target) } ?: return
-        val source = packet.copyOfRange(8, 24)
-        val dad = source.all { it == 0.toByte() }
-        val destination = if (dad) ByteArray(16).apply {
-            this[0] = 0xff.toByte()
-            this[1] = 0x02
-            this[15] = 1
-        } else source
-        val destinationMac = if (dad) 0x333300000001L else sourceMac
-        val advertisement = buildNeighborAdvertisement(ownAddress, destination, ownAddress, current.mac, !dad)
-        submitFrame(current.mac, destinationMac, IPV6_ETHER_TYPE, advertisement, session, handle)
-    }
-
-    private fun learnNeighborAdvertisement(sourceMac: Long, packet: ByteArray, session: Long, handle: Long) {
-        if (packet.size < 64) return
-        val target = packet.copyOfRange(48, 64)
-        var targetMac = sourceMac
-        var offset = 64
-        while (offset + 2 <= packet.size) {
-            val type = packet[offset].toInt() and 0xff
-            val optionLength = (packet[offset + 1].toInt() and 0xff) * 8
-            if (optionLength == 0 || offset + optionLength > packet.size) break
-            if (type == 2 && optionLength >= 8) {
-                targetMac = u48(packet, offset + 2)
-                break
+            if (!accepts) return
+            val lease = acquirePacketWork(packetWorkBudget, context.packetBudget, packet.size) ?: run {
+                logOnce("packet-work-budget", "Dropped inbound packet: packet work budget full")
+                return
             }
-            offset += optionLength
-        }
-        val key = ipv6Key(target)
-        neighborTable[key] = targetMac
-        lastNeighborSolicitation.remove(key)
-        val current = config ?: return
-        takePendingIpv6(key).forEach { pending ->
-            submitFrame(current.mac, targetMac, IPV6_ETHER_TYPE, pending, session, handle)
-        }
-    }
-
-    private fun handleArp(packet: ByteArray, session: Long, handle: Long) {
-        if (packet.size < 28 || packet[4].toInt() != 6 || packet[5].toInt() != 4) return
-        val current = config ?: return
-        val senderMac = u48(packet, 8)
-        val senderIp = u32(packet, 14)
-        val operation = ((packet[6].toInt() and 0xff) shl 8) or (packet[7].toInt() and 0xff)
-        if (operation == 2) {
-            logPacketOnce("ipv4-arp-reply", "Received an ARP reply from ${ipv4Text(senderIp)} over ZeroTier")
-        }
-        arpTable[senderIp] = senderMac
-        val pendingPackets = takePendingIpv4(senderIp)
-        if (pendingPackets.isNotEmpty()) {
-            logPacketOnce(
-                "ipv4-arp-resolved",
-                "ARP resolved IPv4 next hop ${ipv4Text(senderIp)}; forwarding ${pendingPackets.size} queued packet(s)",
-            )
-            pendingPackets.forEach { pending ->
-                submitFrame(current.mac, senderMac, IPV4_ETHER_TYPE, pending, session, handle)
-            }
-        }
-        val targetIp = u32(packet, 24)
-        val own = current.addresses.firstOrNull { address ->
-            !address.address.contains(':') &&
-                    runCatching { u32(InetAddress.getByName(address.address).address, 0) == targetIp }.getOrDefault(false)
-        } ?: return
-        if (operation != 1) return
-        val targetBytes = runCatching { InetAddress.getByName(own.address).address }.getOrNull() ?: return
-        val senderBytes = packet.copyOfRange(14, 18)
-        val reply = buildArpReply(current.mac, targetBytes, senderMac, senderBytes)
-        submitFrame(current.mac, senderMac, ARP_ETHER_TYPE, reply, session, handle)
-    }
-
-    private fun buildArpRequest(sourceMac: Long, sourceIp: ByteArray, targetIp: ByteArray): ByteArray =
-        ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN).apply {
-            putShort(1)
-            putShort(IPV4_ETHER_TYPE.toShort())
-            put(6)
-            put(4)
-            putShort(1)
-            put(macBytes(sourceMac))
-            put(sourceIp)
-            put(ByteArray(6))
-            put(targetIp)
-        }.array()
-
-    private fun buildArpReply(sourceMac: Long, sourceIp: ByteArray, destinationMac: Long, destinationIp: ByteArray): ByteArray =
-        ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN).apply {
-            putShort(1)
-            putShort(IPV4_ETHER_TYPE.toShort())
-            put(6)
-            put(4)
-            putShort(2)
-            put(macBytes(sourceMac))
-            put(sourceIp)
-            put(macBytes(destinationMac))
-            put(destinationIp)
-        }.array()
-
-    private fun writeTun(packet: ByteArray, session: Long, handle: Long) {
-        if (!isCurrentCore(session, handle)) return
-        val lease = packetWorkBudget.tryAcquire(packet.size) ?: run {
-            logPacketOnce("packet-work-budget", "Dropped packet work because the bounded packet queue is full")
-            return
-        }
-        val scheduled = executePacketTask {
-            try {
-                if (!isCurrentCore(session, handle)) return@executePacketTask
-                val ipv4 = packet.isNotEmpty() && (packet[0].toInt() ushr 4) == 4
-                val output = synchronized(tunOutputLock) {
-                    if (isCurrentCore(session, handle)) tunOutput else null
-                }
-                if (output == null) {
-                    if (ipv4) logPacketOnce("ipv4-tun-output-unavailable", "Dropped an inbound IPv4 packet because the TUN output is unavailable")
-                    return@executePacketTask
-                }
+            val queued = executePacketTask {
                 try {
-                    output.write(packet)
-                    if (ipv4) logPacketOnce("ipv4-tun-write", "Wrote an inbound IPv4 packet to the Android TUN")
-                } catch (exception: IOException) {
-                    if (isCurrentCore(session, handle) && tunOutput === output) {
-                        publishForCore(session, handle, "Tunnel error", exception.message ?: "TUN write failed")
+                    synchronized(tunOutputLock) {
+                        if (current() && Os.write(view.link.fd, packet, 0, packet.size) != packet.size) {
+                            logOnce("tun-short-write", "Dropped a partial TUN write")
+                        }
                     }
+                } catch (exception: ErrnoException) {
+                    when (exception.errno) {
+                        OsConstants.EBADF, OsConstants.ENODEV, OsConstants.EIO ->
+                            onTunIoFailure(session, handle, view.link, exception)
+                        OsConstants.EAGAIN, OsConstants.EINTR, OsConstants.ENOBUFS ->
+                            logOnce("tun-backpressure", "Dropped inbound packet: Android TUN was not writable")
+                        // A malformed or oversized frame must not rebuild the interface for other networks.
+                        else -> logOnce("tun-rejected-packet", "Android TUN rejected an inbound packet (${exception.errno})")
+                    }
+                } catch (exception: IOException) {
+                    onTunIoFailure(session, handle, view.link, exception)
+                } finally {
+                    lease.release()
                 }
-            } finally {
-                lease.release()
             }
+            if (!queued) lease.release()
+        }
+
+        override fun subscribe(group: MulticastConfig) {
+            if (!current() || group in context.subscribed) return
+            // Subscriptions share the same finite work budget as outgoing frames.
+            enqueuePacketWork(session, handle, context.packetBudget, 0) {
+                if (current() && context.dynamicGroups.size < MAX_DYNAMIC_MULTICAST_GROUPS) {
+                    context.dynamicGroups.add(group)
+                    subscribeGroup(session, handle, context, group)
+                }
+            }
+        }
+    }
+
+    private fun logPacketOnce(key: String, message: String) {
+        if (packetDiagnosticKeys.size < 512 && packetDiagnosticKeys.add(key)) DiagnosticLog.append(message)
+    }
+
+    private fun enqueuePacketWork(session: Long, handle: Long, local: PacketWorkBudget, bytes: Int, action: () -> Unit): Boolean {
+        if (!isCurrentCore(session, handle)) return false
+        val lease = acquirePacketWork(packetWorkBudget, local, bytes) ?: return false
+        val scheduled = executeCoreTask {
+            try { action() } finally { lease.release() }
         }
         if (!scheduled) lease.release()
+        return scheduled
+    }
+
+    private fun subscribeGroup(session: Long, handle: Long, context: NetworkContext, group: MulticastConfig) {
+        if (!isCurrentContext(session, handle, context) || group in context.subscribed) return
+        val result = NativeCore.multicastSubscribe(handle, context.id, group.mac, group.adi)
+        if (result == 0) context.subscribed.add(group)
+        else logPacketOnce("${context.text}:subscribe", "${context.text}: multicast subscription failed ($result)")
+    }
+
+    private fun syncMulticast(session: Long, handle: Long) {
+        if (!isCurrentCore(session, handle)) return
+        val view = appliedTun
+        for (context in contexts.values) {
+            if (!isCurrentContext(session, handle, context)) continue
+            val configured = context.configured
+            val network = view?.plan?.network(context.text)?.takeIf {
+                configured != null && isCurrentPort(session, handle, context, configured, view)
+            }
+            val addresses = network?.addresses.orEmpty().filter { it.applied }
+            val configGroups = addresses.map { assignment ->
+                val bytes = assignment.address.toByteArray()
+                if (bytes.size == 4) {
+                    val adi = bytes.fold(0L) { value, octet -> (value shl 8) or (octet.toLong() and 0xff) }
+                    MulticastConfig(0xffffffffffffL, adi)
+                } else {
+                    val low = bytes.takeLast(3).fold(0L) { value, octet -> (value shl 8) or (octet.toLong() and 0xff) }
+                    MulticastConfig(0x3333ff000000L or low, 0)
+                }
+            }
+            if (addresses.isEmpty()) context.dynamicGroups.clear()
+            val desired = configGroups.toSet() + context.dynamicGroups
+            for (group in context.subscribed - desired) {
+                if (!isCurrentContext(session, handle, context)) break
+                if (NativeCore.multicastUnsubscribe(handle, context.id, group.mac, group.adi) == 0) context.subscribed.remove(group)
+            }
+            for (group in desired) subscribeGroup(session, handle, context, group)
+        }
     }
 
     private fun installDefaultRouteSocket(
@@ -2436,7 +2245,7 @@ class ZeroTierVpnService : VpnService() {
                 handle,
                 detail,
                 statusFor = { current ->
-                    if (current.networkState == VirtualNetworkState.AUTHORIZED) {
+                    if (current.networks.values.any { it.installed }) {
                         "Connected"
                     } else {
                         "Requesting configuration"
@@ -2461,16 +2270,6 @@ class ZeroTierVpnService : VpnService() {
         }
     }
 
-    private fun statusText(status: Int) = when (status) {
-        0 -> "Requesting configuration"
-        2 -> "Access denied"
-        3 -> "Network not found"
-        4 -> "Port error"
-        5 -> "Client too old"
-        6 -> "Authentication required"
-        else -> "Network pending"
-    }
-
     private fun publishRecoveryStatus(
         session: Long,
         handle: Long,
@@ -2491,7 +2290,7 @@ class ZeroTierVpnService : VpnService() {
                 }
                 if (status != null) {
                     appliedStatus = status
-                    current.withPublishedStatus(status, detail).copy(networkId = networkIdText)
+                    current.withPublishedStatus(status, detail)
                 } else {
                     current
                 }
@@ -2510,37 +2309,7 @@ class ZeroTierVpnService : VpnService() {
         transform: (TunnelUiState) -> TunnelUiState = { it },
     ): Boolean = publishForSession(session, handle, status, detail, transform)
 
-    private fun publishForCoreIf(
-        session: Long,
-        handle: Long,
-        status: String,
-        detail: String,
-        shouldPublish: (TunnelUiState) -> Boolean,
-        transform: (TunnelUiState) -> TunnelUiState = { it },
-    ): Boolean = synchronized(lifecycleLock) {
-        if (!isCurrentCore(session, handle)) return@synchronized false
-        var applied = false
-        TunnelState.update { state ->
-            if (isCurrentCore(session, handle) && shouldPublish(state)) {
-                applied = true
-                transform(state.withPublishedStatus(status, detail).copy(networkId = networkIdText))
-            } else {
-                applied = false
-                state
-            }
-        }
-        if (applied) {
-            DiagnosticLog.append("$status: $detail")
-            scheduleNotificationUpdate(session)
-        }
-        applied
-    }
-
-    /**
-     * Like [publishForCoreIf], but lets the caller choose the status from the current
-     * state so recovery can clear "Degraded" without claiming "Connected" before the
-     * virtual network is authorized.
-     */
+    /** Clear transport errors without claiming connectivity before a network is installed. */
     private fun publishForCoreResolved(
         session: Long,
         handle: Long,
@@ -2555,7 +2324,7 @@ class ZeroTierVpnService : VpnService() {
             if (isCurrentCore(session, handle) && shouldPublish(state)) {
                 val status = statusFor(state)
                 appliedStatus = status
-                transform(state.withPublishedStatus(status, detail).copy(networkId = networkIdText))
+                transform(state.withPublishedStatus(status, detail))
             } else {
                 appliedStatus = null
                 state
@@ -2579,7 +2348,7 @@ class ZeroTierVpnService : VpnService() {
         TunnelState.update { state ->
             val stillCurrent = if (handle == null) isCurrentSession(session) else isCurrentCore(session, handle)
             if (stillCurrent) {
-                transform(state.withPublishedStatus(status, detail).copy(networkId = networkIdText))
+                transform(state.withPublishedStatus(status, detail))
             } else {
                 state
             }
@@ -2608,17 +2377,10 @@ class ZeroTierVpnService : VpnService() {
         applied
     }
 
-    private fun setConfigForCore(session: Long, handle: Long, value: NetworkConfig?): Boolean =
-        synchronized(lifecycleLock) {
-            if (!isCurrentCore(session, handle)) return@synchronized false
-            config = value
-            true
-        }
-
     private fun publish(status: String, detail: String, transform: (TunnelUiState) -> TunnelUiState = { it }) {
         synchronized(lifecycleLock) {
             TunnelState.update {
-                transform(it.withPublishedStatus(status, detail).copy(networkId = networkIdText))
+                transform(it.withPublishedStatus(status, detail))
             }
             DiagnosticLog.append("$status: $detail")
             scheduleNotificationUpdate(sessionGeneration.get())
@@ -2702,7 +2464,6 @@ class ZeroTierVpnService : VpnService() {
     private fun stopTunnel(
         keepForeground: Boolean = false,
         expectedSession: Long? = null,
-        preserveSwitchingNetwork: Boolean = false,
         stopRequestId: Long = 0L,
     ) {
         cancelPendingNetworkSwitchReconnect()
@@ -2711,6 +2472,10 @@ class ZeroTierVpnService : VpnService() {
         val handleToStop = synchronized(lifecycleLock) {
             if (expectedSession != null && sessionGeneration.get() != expectedSession) return
             stoppedGeneration = sessionGeneration.incrementAndGet()
+            scheduledTunSession = null
+            reconciledTargets = null
+            routingRevision++
+            if (!keepForeground) targets = NetworkTargets()
             selectedNetwork = null
             lastBoundNetwork = null
             activeUnderlayWasLost = false
@@ -2723,7 +2488,7 @@ class ZeroTierVpnService : VpnService() {
         }
         if (handleToStop == null) {
             synchronized(lifecycleLock) {
-                TunnelState.reset(preserveSwitchingNetwork)
+                TunnelState.reset()
                 TunnelState.update {
                     it.copy(
                         sessionStopGeneration = stoppedGeneration,
@@ -2760,28 +2525,14 @@ class ZeroTierVpnService : VpnService() {
             closeUdpSocketLocked()
         }
         closeTunInterface()
-        config = null
-        arpTable.clear()
-        synchronized(pendingIpv4) {
-            pendingIpv4.clear()
-            pendingIpv4Count = 0
-            pendingIpv4Bytes = 0
+        val retired = synchronized(lifecycleLock) {
+            contexts.values.toList().also { contexts.clear() }
         }
-        neighborTable.clear()
-        synchronized(pendingIpv6) {
-            pendingIpv6.clear()
-            pendingIpv6Count = 0
-            pendingIpv6Bytes = 0
-        }
-        synchronized(lastNeighborSolicitation) {
-            lastNeighborSolicitation.clear()
-        }
-        multicastSubscribed.clear()
+        retired.forEach { it.configured?.port?.close() }
         packetDiagnosticKeys.clear()
         lastWireFailureCategory = null
-        val networkToLeave = networkIdText
         synchronized(lifecycleLock) {
-            TunnelState.reset(preserveSwitchingNetwork)
+            TunnelState.reset()
             TunnelState.update {
                 it.copy(
                     sessionStopGeneration = stoppedGeneration,
@@ -2791,7 +2542,7 @@ class ZeroTierVpnService : VpnService() {
         }
         val queued = executeCoreTask {
             try {
-                if (networkToLeave.length == 16) runCatching { NativeCore.leave(handleToStop, networkToLeave) }
+                retired.forEach { runCatching { NativeCore.leave(handleToStop, it.text) } }
                 runCatching { NativeCore.destroy(handleToStop) }
             } finally {
                 coreHandle.clearIf(handleToStop)
@@ -2839,22 +2590,5 @@ class ZeroTierVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun u32(bytes: ByteArray, offset: Int): Long =
-        ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xffffffffL
 
-    private fun u32Bytes(value: Long): ByteArray = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value.toInt()).array()
-
-    private fun u48(bytes: ByteArray, offset: Int): Long =
-        (0 until 6).fold(0L) { value, index -> (value shl 8) or (bytes[offset + index].toLong() and 0xff) }
-
-    private fun macBytes(mac: Long): ByteArray = ByteArray(6) { index -> (mac ushr ((5 - index) * 8)).toByte() }
-
-    private fun ipv4MulticastMac(packet: ByteArray, offset: Int): Long =
-        IPV4_MULTICAST_BASE or (((packet[offset + 1].toLong() and 0x7f) shl 16) or
-                ((packet[offset + 2].toLong() and 0xff) shl 8) or (packet[offset + 3].toLong() and 0xff))
-
-    private fun ipv6MulticastMac(address: ByteArray): Long =
-        IPV6_MULTICAST_BASE or ((address[12].toLong() and 0xff) shl 24) or
-                ((address[13].toLong() and 0xff) shl 16) or
-                ((address[14].toLong() and 0xff) shl 8) or (address[15].toLong() and 0xff)
 }

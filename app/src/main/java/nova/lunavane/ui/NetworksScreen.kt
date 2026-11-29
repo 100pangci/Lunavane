@@ -1,6 +1,7 @@
 package nova.lunavane.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,8 +20,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,7 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,11 +56,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
-import nova.lunavane.fatalVirtualNetworkStates
 import nova.lunavane.vpn.PeerInfo
 import nova.lunavane.vpn.PeerRole
 import nova.lunavane.ui.components.DataRow
@@ -74,14 +75,15 @@ import nova.lunavane.ui.components.StatusTone
 @Composable
 internal fun NetworksScreen(
     state: TunnelUiState,
-    savedNetworkId: String,
-    savedNetworks: List<SavedNetwork>,
+    profiles: List<SavedNetwork>,
+    enabledNetworkIds: Set<String>,
+    routeRules: Map<String, String>,
     actionPending: Boolean,
-    connectPending: Boolean,
+    pendingNetworkId: String,
     permissionDenied: Boolean,
-    onConnect: (String) -> Unit,
-    onDisconnect: () -> Unit,
-    onSelectNetwork: (String) -> Unit,
+    onSetNetworkEnabled: (String, Boolean) -> Unit,
+    onRetryNetwork: (String) -> Unit,
+    onSetRouteRule: (String, String?) -> Boolean,
     onAddNetwork: (String, String) -> Boolean,
     onRenameNetwork: (String, String) -> Boolean,
     onDeleteNetwork: (String) -> Unit,
@@ -106,39 +108,53 @@ internal fun NetworksScreen(
     ) {
         item {
             AddNetworkCard(
-                existingIds = savedNetworks.map(SavedNetwork::networkId).toSet(),
+                existingIds = profiles.map(SavedNetwork::networkId).toSet(),
                 actionPending = actionPending,
                 onAddNetwork = onAddNetwork,
             )
         }
+        if (permissionDenied) {
+            item {
+                SectionCard {
+                    InlineHint(text = stringResource(R.string.home_permission_denied))
+                }
+            }
+        }
         item {
             SectionHeader(
                 title = stringResource(R.string.networks_saved_title),
-                trailing = if (savedNetworks.isNotEmpty()) {
-                    { StatusPill(text = savedNetworks.size.toString()) }
+                trailing = if (profiles.isNotEmpty()) {
+                    {
+                        StatusPill(
+                            text = stringResource(
+                                R.string.networks_enabled_count,
+                                enabledNetworkIds.count { id -> profiles.any { it.networkId == id } },
+                            ),
+                        )
+                    }
                 } else {
                     null
                 },
             )
         }
-        if (savedNetworks.isEmpty()) {
+        if (profiles.isEmpty()) {
             item {
                 SectionCard { EmptyMessage(stringResource(R.string.networks_saved_empty)) }
             }
         } else {
-            items(savedNetworks, key = SavedNetwork::networkId) { profile ->
+            items(profiles, key = SavedNetwork::networkId) { profile ->
                 SavedNetworkCard(
                     profile = profile,
-                    selected = profile.networkId == savedNetworkId,
-                    state = state,
+                    enabled = profile.networkId in enabledNetworkIds,
+                    tunnelActive = state.tunnelActive,
+                    runtime = state.runtimeFor(profile.networkId),
                     actionPending = actionPending,
-                    connectPending = connectPending && profile.networkId == savedNetworkId,
-                    permissionDenied = permissionDenied,
-                    canMoveUp = savedNetworks.firstOrNull()?.networkId != profile.networkId,
-                    canMoveDown = savedNetworks.lastOrNull()?.networkId != profile.networkId,
-                    onSelect = { onSelectNetwork(profile.networkId) },
-                    onConnect = { onConnect(profile.networkId) },
-                    onDisconnect = onDisconnect,
+                    busy = actionPending && pendingNetworkId == profile.networkId,
+                    canMoveUp = profiles.firstOrNull()?.networkId != profile.networkId,
+                    canMoveDown = profiles.lastOrNull()?.networkId != profile.networkId,
+                    onConnect = { onSetNetworkEnabled(profile.networkId, true) },
+                    onDisconnect = { onSetNetworkEnabled(profile.networkId, false) },
+                    onRetry = { onRetryNetwork(profile.networkId) },
                     onRename = { name -> onRenameNetwork(profile.networkId, name) },
                     onDelete = { onDeleteNetwork(profile.networkId) },
                     onMove = { offset -> onMoveNetwork(profile.networkId, offset) },
@@ -146,11 +162,20 @@ internal fun NetworksScreen(
             }
         }
         item {
-            NetworkDetailsCard(state = state, savedNetworkId = savedNetworkId)
+            RouteRulesCard(
+                profiles = profiles,
+                routeRules = routeRules,
+                conflictCount = state.routeConflicts.size,
+                actionPending = actionPending,
+                onSetRouteRule = onSetRouteRule,
+            )
+        }
+        item {
+            SessionDetailsCard(state = state)
         }
         item {
             SectionHeader(
-                title = stringResource(R.string.networks_peers_title),
+                title = stringResource(R.string.networks_peers_shared_title),
                 trailing = {
                     if (state.peersQueried) {
                         StatusPill(
@@ -162,6 +187,14 @@ internal fun NetworksScreen(
                         )
                     }
                 },
+            )
+        }
+        item {
+            Text(
+                text = stringResource(R.string.networks_peers_shared_note),
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         when {
@@ -189,6 +222,29 @@ internal fun NetworksScreen(
     if (selectedPeer != null) {
         PeerDetailSheet(peer = selectedPeer, onDismiss = { selectedPeerAddress = null })
     }
+}
+
+private fun TunnelUiState.runtimeFor(networkId: String): NetworkRuntimeUiState? {
+    networks[networkId]?.let { return it }
+    val legacy = networks.isEmpty() &&
+        targetNetworkIds.isEmpty() &&
+        tunnelActive &&
+        this.networkId == networkId
+    if (!legacy) return null
+    return NetworkRuntimeUiState(
+        networkId = networkId,
+        state = networkState,
+        name = networkName,
+        assignedAddresses = assignedAddresses,
+        activeRoutes = activeRoutes,
+        dnsServers = dnsServers,
+        dnsDomain = dnsDomain,
+        mtu = tunMtu,
+        installed = networkState == VirtualNetworkState.AUTHORIZED,
+        error = lastError,
+        installedAddresses = assignedAddresses,
+        offeredRoutes = activeRoutes,
+    )
 }
 
 @Composable
@@ -253,16 +309,16 @@ private fun AddNetworkCard(
 @Composable
 private fun SavedNetworkCard(
     profile: SavedNetwork,
-    selected: Boolean,
-    state: TunnelUiState,
+    enabled: Boolean,
+    tunnelActive: Boolean,
+    runtime: NetworkRuntimeUiState?,
     actionPending: Boolean,
-    connectPending: Boolean,
-    permissionDenied: Boolean,
+    busy: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
-    onSelect: () -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onRetry: () -> Unit,
     onRename: (String) -> Boolean,
     onDelete: () -> Unit,
     onMove: (Int) -> Unit,
@@ -271,9 +327,8 @@ private fun SavedNetworkCard(
     var editDialogOpen by rememberSaveable(profile.networkId) { mutableStateOf(false) }
     var deleteDialogOpen by rememberSaveable(profile.networkId) { mutableStateOf(false) }
     var editName by rememberSaveable(profile.networkId) { mutableStateOf(profile.name) }
-    val active = state.tunnelActive && state.networkId == profile.networkId
-    val status = if (active) deriveConnectionStatus(state) else null
-    val healthy = active && status == ConnectionStatus.CONNECTED
+    val active = enabled || runtime != null
+    val failed = runtime?.isFailed == true
 
     SectionCard(
         title = profile.name.ifBlank { profile.networkId },
@@ -317,62 +372,131 @@ private fun SavedNetworkCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selected) StatusPill(text = stringResource(R.string.networks_selected), tone = StatusTone.PRIMARY)
-            if (active && state.networkState != VirtualNetworkState.IDLE) {
+            StatusPill(
+                text = if (enabled) {
+                    stringResource(R.string.networks_enabled)
+                } else {
+                    stringResource(R.string.networks_disabled)
+                },
+                tone = if (enabled) StatusTone.PRIMARY else StatusTone.NEUTRAL,
+            )
+            if (runtime != null) {
                 StatusPill(
-                    text = connectionStatusLabel(status ?: ConnectionStatus.DISCONNECTED),
-                    tone = when {
-                        status?.isFailure == true -> StatusTone.ERROR
-                        healthy -> StatusTone.SUCCESS
-                        else -> StatusTone.NEUTRAL
-                    },
-                )
-            }
-            if (active && state.networkState in fatalVirtualNetworkStates) {
-                StatusPill(
-                    text = networkStateLabel(state.networkState),
-                    tone = StatusTone.ERROR,
+                    text = networkStateLabel(runtime.state),
+                    tone = if (runtime.isFailed) StatusTone.ERROR else networkStateTone(runtime.state),
                 )
             }
         }
+
+        if (runtime != null) {
+            val ipv4 = runtime.assignedAddresses.filterNot { it.contains(':') }
+            val ipv6 = runtime.assignedAddresses.filter { it.contains(':') }
+            DataRow(
+                label = stringResource(R.string.networks_ipv4),
+                value = ipv4.joinToString(" · ")
+                    .ifBlank { stringResource(R.string.value_unavailable) },
+                monospace = true,
+            )
+            DataRow(
+                label = stringResource(R.string.networks_ipv6),
+                value = ipv6.joinToString(" · ")
+                    .ifBlank { stringResource(R.string.value_unavailable) },
+                monospace = true,
+            )
+            if (runtime.mtu != null) {
+                DataRow(
+                    label = stringResource(R.string.networks_mtu),
+                    value = runtime.mtu.toString(),
+                    monospace = true,
+                )
+            }
+            DataRow(
+                label = stringResource(R.string.networks_installed),
+                value = if (runtime.installed) {
+                    stringResource(R.string.networks_installed_yes)
+                } else {
+                    stringResource(R.string.networks_installed_no)
+                },
+            )
+            DataRow(
+                label = stringResource(R.string.networks_routes),
+                value = when {
+                    runtime.activeRoutes.isNotEmpty() -> runtime.activeRoutes.joinToString("\n")
+                    runtime.state == VirtualNetworkState.AUTHORIZED ->
+                        stringResource(R.string.networks_no_routes)
+                    else -> stringResource(R.string.value_unavailable)
+                },
+                monospace = runtime.activeRoutes.isNotEmpty(),
+            )
+            if (runtime.offeredRoutes.isNotEmpty() &&
+                runtime.offeredRoutes != runtime.activeRoutes
+            ) {
+                DataRow(
+                    label = stringResource(R.string.networks_offered_routes),
+                    value = runtime.offeredRoutes.joinToString("\n"),
+                    monospace = true,
+                )
+            }
+            if (runtime.dnsServers.isNotEmpty()) {
+                DataRow(
+                    label = stringResource(R.string.networks_dns),
+                    value = runtime.dnsServers.joinToString(", "),
+                    monospace = true,
+                )
+            }
+            if (runtime.dnsDomain.isNotBlank()) {
+                DataRow(
+                    label = stringResource(R.string.networks_search_domain),
+                    value = runtime.dnsDomain,
+                    monospace = true,
+                )
+            }
+            val runtimeError = runtime.error
+            if (runtimeError != null) {
+                InlineHint(text = runtimeError)
+            }
+        }
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!selected && (!state.tunnelActive || active)) {
-                TextButton(onClick = onSelect, enabled = !actionPending) {
-                    Text(stringResource(R.string.networks_select_network))
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    stringResource(
+                        if (enabled) R.string.networks_joining else R.string.networks_leaving,
+                    ),
+                )
+            } else if (runtime?.state == VirtualNetworkState.LEAVE_FAILED && !enabled) {
+                TextButton(onClick = onDisconnect, enabled = !actionPending) {
+                    Text(stringResource(R.string.action_retry))
                 }
-            }
-            if (active && status?.isFailure != true) {
+            } else if (enabled && tunnelActive) {
                 TextButton(onClick = onDisconnect, enabled = !actionPending) {
                     Text(stringResource(R.string.action_disconnect))
                 }
+                if (failed) {
+                    TextButton(onClick = onRetry, enabled = !actionPending) {
+                        Text(stringResource(R.string.action_retry))
+                    }
+                }
             } else {
                 Button(onClick = onConnect, enabled = !actionPending) {
-                    if (connectPending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(stringResource(R.string.networks_connecting))
-                    } else {
-                        Text(
-                            stringResource(
-                                if (state.tunnelActive && !active) {
-                                    R.string.networks_switch_and_connect
-                                } else {
-                                    R.string.action_connect
-                                },
-                            ),
-                        )
+                    Text(stringResource(R.string.action_connect))
+                }
+                if (enabled) {
+                    TextButton(onClick = onDisconnect, enabled = !actionPending) {
+                        Text(stringResource(R.string.networks_disable_network))
                     }
                 }
             }
         }
-        if (permissionDenied) InlineHint(text = stringResource(R.string.home_permission_denied))
     }
 
     if (editDialogOpen) {
@@ -406,7 +530,7 @@ private fun SavedNetworkCard(
             text = {
                 Text(
                     stringResource(
-                        if (active) R.string.networks_delete_connected else R.string.networks_delete_body,
+                        if (active) R.string.networks_delete_active else R.string.networks_delete_body,
                     ),
                 )
             },
@@ -425,69 +549,235 @@ private fun SavedNetworkCard(
 }
 
 @Composable
-private fun NetworkDetailsCard(state: TunnelUiState, savedNetworkId: String) {
-    SectionCard(title = stringResource(R.string.networks_details_title)) {
-        if (!state.tunnelActive && state.networkState == VirtualNetworkState.IDLE) {
-            EmptyMessage(stringResource(R.string.networks_details_empty))
-            return@SectionCard
+private fun RouteRulesCard(
+    profiles: List<SavedNetwork>,
+    routeRules: Map<String, String>,
+    conflictCount: Int,
+    actionPending: Boolean,
+    onSetRouteRule: (String, String?) -> Boolean,
+) {
+    var newKey by rememberSaveable { mutableStateOf("") }
+    var selectedTarget by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
+    var targetMenuExpanded by remember { mutableStateOf(false) }
+    val normalizedKey = newKey.trim().lowercase()
+    val canonicalKey = canonicalRoutePrefixKey(normalizedKey)
+    val duplicate = canonicalKey != null &&
+        (routeRules.containsKey(canonicalKey) || routeRules.containsKey(normalizedKey))
+    val valid = canonicalKey != null
+    val effectiveTarget = selectedTarget
+        .takeIf { target -> profiles.any { it.networkId == target } }
+        ?: profiles.firstOrNull()?.networkId.orEmpty()
+    val invalidMessage = stringResource(R.string.networks_route_rule_invalid)
+    val saveFailedMessage = stringResource(R.string.networks_route_rule_save_failed)
+
+    SectionCard(
+        title = stringResource(R.string.networks_route_rules_title),
+        action = if (conflictCount > 0) {
+            {
+                StatusPill(
+                    text = pluralStringResource(
+                        R.plurals.route_conflict_count,
+                        conflictCount,
+                        conflictCount,
+                    ),
+                    tone = StatusTone.WARNING,
+                )
+            }
+        } else {
+            null
+        },
+    ) {
+        Text(
+            text = stringResource(R.string.networks_route_rules_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (routeRules.isEmpty()) {
+            EmptyMessage(stringResource(R.string.networks_route_rules_empty))
+        } else {
+            routeRules.toSortedMap().forEach { (key, target) ->
+                RouteRuleRow(
+                    ruleKey = key,
+                    target = target,
+                    profiles = profiles,
+                    enabled = !actionPending,
+                    onSetRouteRule = onSetRouteRule,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
         }
-        DataRow(
-            label = stringResource(R.string.networks_name),
-            value = state.networkName.ifBlank { stringResource(R.string.value_unavailable) },
+
+        OutlinedTextField(
+            value = newKey,
+            onValueChange = { newKey = it; error = "" },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.networks_route_rule_key)) },
+            supportingText = { Text(stringResource(R.string.networks_route_rule_key_hint)) },
+            enabled = !actionPending,
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = FontFamily.Monospace),
         )
-        DataRow(
-            label = stringResource(R.string.networks_network_id),
-            value = state.networkId.ifBlank { savedNetworkId }
-                .ifBlank { stringResource(R.string.value_unavailable) },
-            monospace = true,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.networks_route_rule_target),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Box {
+                TextButton(
+                    onClick = { targetMenuExpanded = true },
+                    enabled = profiles.isNotEmpty() && !actionPending,
+                ) {
+                    Text(
+                        text = profiles.firstOrNull { it.networkId == effectiveTarget }
+                            ?.name
+                            ?.takeIf(String::isNotBlank)
+                            ?: effectiveTarget.ifBlank { stringResource(R.string.value_unavailable) },
+                    )
+                }
+                DropdownMenu(
+                    expanded = targetMenuExpanded,
+                    onDismissRequest = { targetMenuExpanded = false },
+                ) {
+                    profiles.forEach { profile ->
+                        DropdownMenuItem(
+                            text = { Text(profile.name.ifBlank { profile.networkId }) },
+                            onClick = {
+                                selectedTarget = profile.networkId
+                                targetMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (duplicate) InlineHint(text = stringResource(R.string.networks_route_rule_duplicate))
+        if (newKey.isNotBlank() && !valid) InlineHint(text = invalidMessage)
+        if (error.isNotBlank()) InlineHint(text = error)
+        Button(
+            onClick = {
+                val key = canonicalKey
+                if (key == null) {
+                    error = invalidMessage
+                } else if (onSetRouteRule(key, effectiveTarget)) {
+                    newKey = ""
+                    error = ""
+                } else {
+                    error = saveFailedMessage
+                }
+            },
+            enabled = valid && !duplicate && effectiveTarget.isNotBlank() && !actionPending,
+        ) {
+            Text(stringResource(R.string.networks_route_rule_add))
+        }
+    }
+}
+
+private fun routeRuleLabel(key: String): String = when {
+    key.startsWith("route:ipv4:") -> key.removePrefix("route:ipv4:")
+    key.startsWith("route:ipv6:") -> key.removePrefix("route:ipv6:")
+    else -> key
+}
+
+@Composable
+private fun RouteRuleRow(
+    ruleKey: String,
+    target: String,
+    profiles: List<SavedNetwork>,
+    enabled: Boolean,
+    onSetRouteRule: (String, String?) -> Boolean,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    val targetLabel = when {
+        target.isBlank() -> stringResource(R.string.networks_route_rule_disabled)
+        else -> profiles.firstOrNull { it.networkId == target }
+            ?.name
+            ?.takeIf(String::isNotBlank)
+            ?: profiles.firstOrNull { it.networkId == target }?.networkId
+            ?: stringResource(R.string.networks_route_rule_unknown_network)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = routeRuleLabel(ruleKey),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            Box {
+                TextButton(
+                    onClick = { menuExpanded = true },
+                    enabled = enabled,
+                ) {
+                    Text(targetLabel)
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.networks_route_rule_disabled)) },
+                        onClick = {
+                            saveFailed = !onSetRouteRule(ruleKey, "")
+                            menuExpanded = false
+                        },
+                    )
+                    profiles.forEach { profile ->
+                        DropdownMenuItem(
+                            text = { Text(profile.name.ifBlank { profile.networkId }) },
+                            onClick = {
+                                saveFailed = !onSetRouteRule(ruleKey, profile.networkId)
+                                menuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = { saveFailed = !onSetRouteRule(ruleKey, null) },
+                enabled = enabled,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.networks_route_rule_remove),
+                )
+            }
+        }
+        if (saveFailed) {
+            InlineHint(text = stringResource(R.string.networks_route_rule_save_failed))
+        }
+    }
+}
+
+@Composable
+private fun SessionDetailsCard(state: TunnelUiState) {
+    SectionCard(title = stringResource(R.string.networks_session_title)) {
         DataRow(
             label = stringResource(R.string.networks_node_id),
             value = state.nodeAddress.ifBlank { stringResource(R.string.value_unavailable) },
             monospace = true,
         )
         DataRow(
-            label = stringResource(R.string.networks_ipv4),
-            value = state.assignedAddresses
-                .filterNot { it.contains(':') }
-                .joinToString(" · ")
-                .ifBlank { stringResource(R.string.value_unavailable) },
+            label = stringResource(R.string.networks_tun_mtu),
+            value = state.tunMtu?.toString() ?: stringResource(R.string.value_unavailable),
             monospace = true,
         )
         DataRow(
-            label = stringResource(R.string.networks_ipv6),
-            value = state.assignedAddresses
-                .filter { it.contains(':') }
-                .joinToString(" · ")
+            label = stringResource(R.string.networks_android_dns),
+            value = state.dnsServers.joinToString(", ")
                 .ifBlank { stringResource(R.string.value_unavailable) },
             monospace = true,
         )
-        PillRow(
-            label = stringResource(R.string.networks_authorization),
-            pill = {
-                StatusPill(
-                    text = networkStateLabel(state.networkState),
-                    tone = networkStateTone(state.networkState),
-                )
-            },
-        )
-        DataRow(
-            label = stringResource(R.string.networks_routes),
-            value = when {
-                state.activeRoutes.isNotEmpty() -> state.activeRoutes.joinToString("\n")
-                state.networkState == VirtualNetworkState.AUTHORIZED ->
-                    stringResource(R.string.networks_no_routes)
-                else -> stringResource(R.string.value_unavailable)
-            },
-            monospace = state.activeRoutes.isNotEmpty(),
-        )
-        if (state.dnsServers.isNotEmpty()) {
-            DataRow(
-                label = stringResource(R.string.networks_dns),
-                value = state.dnsServers.joinToString(", "),
-                monospace = true,
-            )
-        }
         if (state.dnsDomain.isNotBlank()) {
             DataRow(
                 label = stringResource(R.string.networks_search_domain),
@@ -495,22 +785,11 @@ private fun NetworkDetailsCard(state: TunnelUiState, savedNetworkId: String) {
                 monospace = true,
             )
         }
-    }
-}
-
-@Composable
-private fun PillRow(label: String, pill: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
         Text(
-            text = label,
-            modifier = Modifier.weight(1f),
+            text = stringResource(R.string.networks_android_dns_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        pill()
     }
 }
 
@@ -596,10 +875,18 @@ private fun PeerDetailSheet(peer: PeerInfo, onDismiss: () -> Unit) {
                 value = peer.address,
                 monospace = true,
             )
-            PillRow(
-                label = stringResource(R.string.networks_peer_role),
-                pill = { StatusPill(text = peerRoleLabel(peer.role), tone = peerRoleTone(peer.role)) },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.networks_peer_role),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                StatusPill(text = peerRoleLabel(peer.role), tone = peerRoleTone(peer.role))
+            }
             DataRow(
                 label = stringResource(R.string.networks_peer_latency),
                 value = peer.latencyMillis?.let {
@@ -656,23 +943,6 @@ private fun peerSummary(peer: PeerInfo): String {
     } ?: stringResource(R.string.value_unknown)
     val paths = pluralStringResource(R.plurals.paths_count, peer.paths.size, peer.paths.size)
     return stringResource(R.string.networks_peer_summary, latency, paths)
-}
-
-private fun networkStateTone(state: VirtualNetworkState): StatusTone = when (state) {
-    VirtualNetworkState.AUTHORIZED -> StatusTone.SUCCESS
-    VirtualNetworkState.JOINING -> StatusTone.PRIMARY
-    VirtualNetworkState.PENDING -> StatusTone.WARNING
-    VirtualNetworkState.ACCESS_DENIED,
-    VirtualNetworkState.NOT_FOUND,
-    VirtualNetworkState.PORT_ERROR,
-    VirtualNetworkState.CLIENT_TOO_OLD,
-    VirtualNetworkState.AUTH_REQUIRED,
-    VirtualNetworkState.JOIN_FAILED,
-    VirtualNetworkState.CONFIG_ERROR,
-    -> StatusTone.ERROR
-    VirtualNetworkState.IDLE,
-    VirtualNetworkState.LEFT,
-    -> StatusTone.NEUTRAL
 }
 
 private fun peerRoleTone(role: PeerRole): StatusTone = when (role) {

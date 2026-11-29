@@ -12,16 +12,30 @@ internal object NativeCore {
     external fun orbit(handle: Long, moonWorldId: String, moonSeed: String): Int
     external fun deorbit(handle: Long, moonWorldId: String): Int
     external fun processWirePacket(handle: Long, address: ByteArray, port: Int, packet: ByteArray): Int
+
+    /**
+     * Submits an Ethernet frame for [networkId].
+     *
+     * [revision] must be the configuration revision most recently delivered by
+     * [NativeCallbacks.onNetworkConfig] for this network. The native worker drops
+     * frames whose revision no longer matches the current configuration and
+     * returns 0 (success) for them; an obsolete frame is not reported as a
+     * transport error. Frames for a network with no current configuration
+     * (including after DOWN/DESTROY) are dropped the same way.
+     */
     external fun processVirtualFrame(
         handle: Long,
         networkId: Long,
+        revision: Long,
         sourceMac: Long,
         destinationMac: Long,
         etherType: Int,
         vlanId: Int,
         payload: ByteArray,
     ): Int
+
     external fun multicastSubscribe(handle: Long, networkId: Long, mac: Long, adi: Long): Int
+    external fun multicastUnsubscribe(handle: Long, networkId: Long, mac: Long, adi: Long): Int
     external fun peers(handle: Long): Array<String>?
     external fun nodeAddress(handle: Long): String?
     external fun moonFileStatus(handle: Long, moonWorldId: String): Int

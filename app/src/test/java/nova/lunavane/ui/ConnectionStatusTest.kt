@@ -1,5 +1,6 @@
 package nova.lunavane.ui
 
+import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.NodeState
 import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
@@ -156,6 +157,95 @@ class ConnectionStatusTest {
         assertFalse(authorizedState().needsConnectionRetry())
     }
 
+    @Test
+    fun `multi network session with an installed target is connected`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa"),
+            runtime("bbbbbbbbbbbbbbbb", VirtualNetworkState.JOINING, installed = false),
+        )
+
+        assertTrue(state.usesMultiNetworkRuntime())
+        assertEquals(ConnectionStatus.CONNECTED, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `multi network pending target waits for authorization`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa", VirtualNetworkState.PENDING, installed = false),
+            runtime("bbbbbbbbbbbbbbbb", VirtualNetworkState.JOINING, installed = false),
+        )
+
+        assertEquals(ConnectionStatus.WAITING_FOR_AUTHORIZATION, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `one healthy network hides another target failure`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa"),
+            runtime("bbbbbbbbbbbbbbbb", VirtualNetworkState.JOIN_FAILED, installed = false),
+        )
+
+        assertEquals(ConnectionStatus.CONNECTED, deriveConnectionStatus(state))
+        assertEquals(1, state.failedNetworkCount)
+    }
+
+    @Test
+    fun `all target network failures are a connection error`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa", VirtualNetworkState.JOIN_FAILED, installed = false),
+            runtime("bbbbbbbbbbbbbbbb", VirtualNetworkState.NOT_FOUND, installed = false),
+        )
+
+        assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `authorized but uninstalled network with an error is a failure`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa", installed = false).copy(error = "TUN install failed"),
+        )
+
+        assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `multi network recovery failure overrides per network state`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa"),
+            recoveryPhase = NetworkRecoveryPhase.EXHAUSTED,
+        )
+
+        assertEquals(ConnectionStatus.RECOVERY_FAILED, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `multi network underlay rebuild reports recovering`() {
+        val state = multiNetworkState(
+            runtime("aaaaaaaaaaaaaaaa"),
+            rebuildingUnderlay = true,
+        )
+
+        assertEquals(ConnectionStatus.RECOVERING, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `multi network without targets while active is connecting`() {
+        val state = TunnelUiState(
+            tunnelActive = true,
+            recoveryPhase = NetworkRecoveryPhase.READY,
+            networks = mapOf("aaaaaaaaaaaaaaaa" to runtime("aaaaaaaaaaaaaaaa")),
+        )
+
+        assertEquals(ConnectionStatus.CONNECTING, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `global error wins over connected target networks`() {
+        val state = multiNetworkState(runtime("aaaaaaaaaaaaaaaa")).copy(lastError = "Core failed")
+
+        assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
+    }
+
     private fun authorizedState(
         recoveryPhase: NetworkRecoveryPhase = NetworkRecoveryPhase.READY,
     ): TunnelUiState = TunnelUiState(
@@ -165,5 +255,30 @@ class ConnectionStatusTest {
         nodeState = NodeState.READY,
         networkState = VirtualNetworkState.AUTHORIZED,
         recoveryPhase = recoveryPhase,
+    )
+
+    private fun runtime(
+        networkId: String,
+        state: VirtualNetworkState = VirtualNetworkState.AUTHORIZED,
+        installed: Boolean = state == VirtualNetworkState.AUTHORIZED,
+    ): NetworkRuntimeUiState = NetworkRuntimeUiState(
+        networkId = networkId,
+        state = state,
+        installed = installed,
+    )
+
+    private fun multiNetworkState(
+        vararg runtimes: NetworkRuntimeUiState,
+        recoveryPhase: NetworkRecoveryPhase = NetworkRecoveryPhase.READY,
+        rebuildingUnderlay: Boolean = false,
+    ): TunnelUiState = TunnelUiState(
+        status = "Connected",
+        tunnelActive = true,
+        nodeReady = true,
+        nodeState = NodeState.READY,
+        recoveryPhase = recoveryPhase,
+        rebuildingUnderlay = rebuildingUnderlay,
+        targetNetworkIds = runtimes.map(NetworkRuntimeUiState::networkId).toSet(),
+        networks = runtimes.associateBy(NetworkRuntimeUiState::networkId),
     )
 }

@@ -7,9 +7,9 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import androidx.lifecycle.lifecycleScope
 import nova.lunavane.ui.AppearanceSettings
 import nova.lunavane.ui.LunavaneApp
 import nova.lunavane.ui.NovaTheme
@@ -29,12 +28,9 @@ import nova.lunavane.ui.isValidMoonWorldId
 import nova.lunavane.vpn.ZeroTierVpnService
 import nova.lunavane.vpn.stopRequestCompleted
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
     private companion object {
@@ -45,27 +41,31 @@ class MainActivity : ComponentActivity() {
         val operationIds = AtomicLong()
     }
 
-    private enum class PendingAction {
+    private enum class PendingKind {
         CONNECT,
+        SYNC,
         DISCONNECT,
     }
 
+    private data class PendingAction(
+        val kind: PendingKind,
+        val requestId: Long = 0L,
+        val networkId: String = "",
+        val deleteNetworkId: String = "",
+    )
+
     private val preferences by lazy { getSharedPreferences(PREFERENCES, MODE_PRIVATE) }
-    private val savedNetworkId = MutableStateFlow("")
-    private val savedNetworks = MutableStateFlow(NetworkProfileState())
+    private val networkProfiles = MutableStateFlow(NetworkProfileState())
     private val pendingAction = MutableStateFlow<PendingAction?>(null)
-    private val pendingConnectRequestId = MutableStateFlow<Long?>(null)
-    private val pendingConnectNetworkId = MutableStateFlow("")
-    private val deletingNetworkId = MutableStateFlow("")
     private val permissionPending = MutableStateFlow(false)
     private val permissionDenied = MutableStateFlow(false)
     private val appearance = MutableStateFlow(AppearanceSettings())
+    private val markedUsedNetworkIds = mutableSetOf<String>()
+    private var routeRuleSyncPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val networkState = NetworkProfileStore.read(this)
-        savedNetworks.value = networkState
-        savedNetworkId.value = networkState.selectedNetworkId
+        networkProfiles.value = NetworkProfileStore.read(this)
         appearance.value = readAppearance()
         enableEdgeToEdge()
         TunnelState.update { it.copy(moonSeeds = MoonStore.read(this)) }
@@ -81,11 +81,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val state by TunnelState.state.collectAsState()
                     val diagnostics by DiagnosticLog.entries.collectAsState()
-                    val savedId by savedNetworkId.collectAsState()
-                    val savedNetworkState by savedNetworks.collectAsState()
+                    val profileState by networkProfiles.collectAsState()
                     val pending by pendingAction.collectAsState()
-                    val connectRequestId by pendingConnectRequestId.collectAsState()
-                    val deletingId by deletingNetworkId.collectAsState()
                     val awaitingPermission by permissionPending.collectAsState()
                     val wasPermissionDenied by permissionDenied.collectAsState()
 
@@ -93,63 +90,94 @@ class MainActivity : ComponentActivity() {
                         state.tunnelActive,
                         state.lastError,
                         state.status,
-                        state.networkId,
                         state.nodeReady,
-                        state.networkState,
+                        state.nodeState,
                         state.recoveryPhase,
                         state.connectRequestId,
-                        state.coreStopComplete,
-                        savedId,
+                        state.networkSyncRequestId,
+                        state.networks,
+                        state.sessionStopCompletedRequestId,
                         pending,
-                        connectRequestId,
-                        deletingId,
                     ) {
-                        when (pending) {
-                            PendingAction.CONNECT -> {
-                                if (connectRequestId != null && state.connectRequestId == connectRequestId) {
-                                    val failed = state.needsConnectionRetry()
-                                    val targetReady = state.tunnelActive && state.nodeReady &&
-                                        state.networkId == savedId && state.networkState != VirtualNetworkState.IDLE
-                                    if (failed || targetReady) finishAction(PendingAction.CONNECT)
+                        val action = pending ?: return@LaunchedEffect
+                        when (action.kind) {
+                            PendingKind.CONNECT -> {
+                                if (state.connectRequestId == action.requestId &&
+                                    (state.nodeReady || state.needsConnectionRetry())
+                                ) {
+                                    finishAction(action)
                                 }
                             }
-                            PendingAction.DISCONNECT -> {
-                                if (deletingId.isBlank() && !state.tunnelActive && state.coreStopComplete) {
-                                    finishAction(PendingAction.DISCONNECT)
+                            PendingKind.SYNC -> {
+                                val acknowledged = state.networkSyncRequestId == action.requestId
+                                val targetGone = action.deleteNetworkId.isBlank() ||
+                                    state.networks[action.deleteNetworkId] == null
+                                if (acknowledged && targetGone) {
+                                    if (action.deleteNetworkId.isNotBlank()) {
+                                        removeSavedNetwork(action.deleteNetworkId)
+                                    }
+                                    finishAction(action)
                                 }
                             }
-                            null -> Unit
+                            PendingKind.DISCONNECT -> {
+                                if (stopRequestCompleted(
+                                        action.requestId,
+                                        state.sessionStopCompletedRequestId,
+                                    )
+                                ) {
+                                    finishAction(action)
+                                }
+                            }
                         }
                     }
                     LaunchedEffect(
                         state.tunnelActive,
                         state.networkId,
                         state.networkState,
+                        state.targetNetworkIds,
+                        state.networks,
                     ) {
-                        if (state.tunnelActive && state.networkState == VirtualNetworkState.AUTHORIZED) {
-                            NetworkProfileStore.markUsed(this@MainActivity, state.networkId)?.let { updated ->
-                                savedNetworks.value = updated
+                        val authorizedIds = if (state.networks.isNotEmpty() ||
+                            state.targetNetworkIds.isNotEmpty()
+                        ) {
+                            state.networks.values
+                                .filter { it.installed && it.state == VirtualNetworkState.AUTHORIZED }
+                                .map(NetworkRuntimeUiState::networkId)
+                        } else if (state.tunnelActive &&
+                            state.networkState == VirtualNetworkState.AUTHORIZED
+                        ) {
+                            listOf(state.networkId)
+                        } else {
+                            emptyList()
+                        }
+                        authorizedIds.forEach { networkId ->
+                            if (networkId.isNotBlank() && markedUsedNetworkIds.add(networkId)) {
+                                NetworkProfileStore.markUsed(this@MainActivity, networkId)?.let { updated ->
+                                    networkProfiles.value = updated
+                                }
                             }
                         }
                     }
-                    LaunchedEffect(pending, awaitingPermission, deletingId) {
-                        val current = pending ?: return@LaunchedEffect
-                        if (awaitingPermission || (current == PendingAction.DISCONNECT && deletingId.isNotBlank())) {
-                            return@LaunchedEffect
-                        }
+                    LaunchedEffect(pending, awaitingPermission) {
+                        val action = pending ?: return@LaunchedEffect
+                        if (awaitingPermission) return@LaunchedEffect
                         delay(ACTION_TIMEOUT_MILLIS)
-                        if (current != PendingAction.DISCONNECT || deletingNetworkId.value.isBlank()) {
-                            finishAction(current)
+                        if (action.deleteNetworkId.isNotBlank()) {
+                            DiagnosticLog.append(
+                                "Timed out waiting for network ${action.deleteNetworkId} to leave; the saved profile was kept",
+                            )
                         }
+                        finishAction(action)
                     }
 
                     LunavaneApp(
                         state = state,
                         diagnostics = diagnostics,
-                        savedNetworkId = savedId,
-                        savedNetworks = savedNetworkState.profiles,
+                        profiles = profileState.profiles,
+                        enabledNetworkIds = profileState.enabledNetworkIds,
+                        routeRules = profileState.routeRules,
                         actionPending = pending != null,
-                        connectPending = pending == PendingAction.CONNECT,
+                        pendingNetworkId = pending?.networkId.orEmpty(),
                         permissionDenied = wasPermissionDenied,
                         themeMode = appearanceState.themeMode,
                         dynamicColor = appearanceState.dynamicColor,
@@ -157,9 +185,11 @@ class MainActivity : ComponentActivity() {
                         appVersion = BuildConfig.VERSION_NAME,
                         onThemeModeChange = ::setThemeMode,
                         onDynamicColorChange = ::setDynamicColor,
-                        onConnect = ::requestTunnel,
-                        onDisconnect = ::stopTunnel,
-                        onSelectNetwork = ::selectNetwork,
+                        onConnect = ::connectAll,
+                        onDisconnect = ::disconnectAll,
+                        onSetNetworkEnabled = ::setNetworkEnabled,
+                        onRetryNetwork = ::retryNetwork,
+                        onSetRouteRule = ::setRouteRule,
                         onAddNetwork = ::addNetwork,
                         onRenameNetwork = ::renameNetwork,
                         onDeleteNetwork = ::deleteNetwork,
@@ -174,7 +204,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun claimAction(action: PendingAction): Boolean {
+    private fun beginAction(
+        kind: PendingKind,
+        networkId: String = "",
+        deleteNetworkId: String = "",
+    ): PendingAction? {
+        val action = PendingAction(
+            kind = kind,
+            requestId = operationIds.incrementAndGet(),
+            networkId = networkId,
+            deleteNetworkId = deleteNetworkId,
+        )
         var claimed = false
         pendingAction.update { current ->
             if (current == null) {
@@ -184,60 +224,145 @@ class MainActivity : ComponentActivity() {
                 current
             }
         }
-        return claimed
+        return if (claimed) action else null
     }
 
     private fun finishAction(expected: PendingAction? = null) {
-        var finished: PendingAction? = null
+        var finished = false
         pendingAction.update { current ->
-            if (expected == null || current == expected) {
-                finished = current
+            if (current != null && (expected == null || current == expected)) {
+                finished = true
                 null
             } else {
                 current
             }
         }
-        if (finished == PendingAction.CONNECT) {
-            pendingConnectRequestId.value = null
-            pendingConnectNetworkId.value = ""
+        if (finished) {
+            val needsRouteSync = routeRuleSyncPending && TunnelState.state.value.tunnelActive
+            routeRuleSyncPending = false
+            if (needsRouteSync) sendFireAndForgetSync()
         }
     }
 
-    private fun requestTunnel(networkId: String) {
-        val normalized = normalizeNetworkId(networkId) ?: return
-        if (!claimAction(PendingAction.CONNECT)) return
-        pendingConnectRequestId.value = operationIds.incrementAndGet()
-        pendingConnectNetworkId.value = normalized
-        var profileState = NetworkProfileStore.read(this)
-        if (profileState.profiles.none { it.networkId == normalized }) {
-            if (NetworkProfileStore.add(this, normalized, "") == null) {
-                finishAction(PendingAction.CONNECT)
-                return
-            }
-        }
-        profileState = NetworkProfileStore.select(this, normalized) ?: run {
-            finishAction(PendingAction.CONNECT)
+    /**
+     * Starts the session for every enabled network. An empty enabled set is never
+     * silently populated: the UI sends the user to the Networks tab instead so the
+     * explicit disable decisions stay intact.
+     */
+    private fun connectAll() {
+        val action = beginAction(PendingKind.CONNECT) ?: return
+        val profiles = NetworkProfileStore.read(this)
+        if (profiles.profiles.isEmpty() || profiles.enabledNetworkIds.isEmpty()) {
+            DiagnosticLog.append("No enabled network is available to connect")
+            finishAction(action)
             return
         }
-        applyNetworkProfileState(profileState)
-        val currentTunnel = TunnelState.state.value
-        if (currentTunnel.tunnelActive && currentTunnel.networkId == normalized &&
-            !currentTunnel.switchingNetwork && !currentTunnel.needsConnectionRetry()
-        ) {
-            finishAction(PendingAction.CONNECT)
-            return
-        }
+        applyNetworkProfileState(profiles)
         permissionDenied.value = false
-        if (currentTunnel.tunnelActive) {
-            startTunnel(normalized)
+        TunnelState.clearError()
+        if (TunnelState.state.value.tunnelActive) {
+            startTunnel(action)
         } else {
-            requestNotificationPermissionThenVpn(normalized)
+            requestNotificationPermissionThenVpn()
         }
     }
 
-    private fun selectNetwork(networkId: String) {
-        val updated = NetworkProfileStore.select(this, networkId) ?: return
+    /**
+     * Enables or disables one network's membership. Enabling an inactive session asks
+     * for VPN permission and starts the session; changing a running session is applied
+     * with a network sync instead of stopping the tunnel.
+     */
+    private fun setNetworkEnabled(networkId: String, enabled: Boolean) {
+        val normalized = normalizeNetworkId(networkId) ?: return
+        val inSession = TunnelState.state.value.tunnelActive
+        val action = beginAction(
+            kind = if (enabled && !inSession) PendingKind.CONNECT else PendingKind.SYNC,
+            networkId = normalized,
+        ) ?: return
+        val updated = NetworkProfileStore.setEnabled(this, normalized, enabled) ?: run {
+            DiagnosticLog.append("Could not update network $normalized")
+            finishAction(action)
+            return
+        }
         applyNetworkProfileState(updated)
+        permissionDenied.value = false
+        if (enabled) TunnelState.clearError()
+        when {
+            inSession -> sendSyncRequest(action.requestId)
+            enabled -> requestNotificationPermissionThenVpn()
+            else -> finishAction(action)
+        }
+    }
+
+    private fun retryNetwork(networkId: String) {
+        val normalized = normalizeNetworkId(networkId) ?: return
+        if (normalized !in networkProfiles.value.enabledNetworkIds) {
+            setNetworkEnabled(normalized, true)
+            return
+        }
+        if (!TunnelState.state.value.tunnelActive) {
+            connectAll()
+            return
+        }
+        val action = beginAction(PendingKind.SYNC, networkId = normalized) ?: return
+        permissionDenied.value = false
+        sendSyncRequest(action.requestId, retryNetworkId = normalized)
+    }
+
+    private fun disconnectAll() {
+        val action = beginAction(PendingKind.DISCONNECT) ?: return
+        permissionDenied.value = false
+        TunnelState.clearError()
+        val started = runCatching {
+            startService(
+                Intent(this, ZeroTierVpnService::class.java)
+                    .setAction(ZeroTierVpnService.ACTION_DISCONNECT)
+                    .putExtra(ZeroTierVpnService.EXTRA_STOP_REQUEST_ID, action.requestId),
+            )
+        }.onFailure {
+            DiagnosticLog.append("Could not stop the VPN service: ${it.message}")
+        }.isSuccess
+        if (!started) finishAction(action)
+    }
+
+    /**
+     * Deleting an enabled or running network first removes it from the desired set and
+     * waits for the service to finish TUN cleanup before dropping the saved profile.
+     */
+    private fun deleteNetwork(networkId: String) {
+        val normalized = normalizeNetworkId(networkId) ?: return
+        val profiles = networkProfiles.value
+        val enabled = normalized in profiles.enabledNetworkIds
+        val tunnel = TunnelState.state.value
+        val legacyActive = tunnel.networks.isEmpty() &&
+            tunnel.targetNetworkIds.isEmpty() &&
+            tunnel.tunnelActive &&
+            tunnel.networkId == normalized
+        val runtimePresent = normalized in tunnel.networks || legacyActive
+        if (!enabled && !runtimePresent) {
+            removeSavedNetwork(normalized)
+            return
+        }
+        if (!tunnel.tunnelActive) {
+            if (enabled) {
+                NetworkProfileStore.setEnabled(this, normalized, false)
+                    ?.let(::applyNetworkProfileState)
+            }
+            removeSavedNetwork(normalized)
+            return
+        }
+        val action = beginAction(
+            kind = PendingKind.SYNC,
+            networkId = normalized,
+            deleteNetworkId = normalized,
+        ) ?: return
+        val updated = NetworkProfileStore.setEnabled(this, normalized, false) ?: run {
+            DiagnosticLog.append("Could not disable network $normalized before deleting it")
+            finishAction(action)
+            return
+        }
+        applyNetworkProfileState(updated)
+        sendSyncRequest(action.requestId)
     }
 
     private fun addNetwork(networkId: String, name: String): Boolean {
@@ -257,68 +382,47 @@ class MainActivity : ComponentActivity() {
         NetworkProfileStore.move(this, networkId, offset)?.let(::applyNetworkProfileState)
     }
 
-    private fun deleteNetwork(networkId: String) {
-        val normalized = normalizeNetworkId(networkId) ?: return
-        val current = TunnelState.state.value
-        if (current.tunnelActive && current.networkId == normalized) {
-            if (!claimAction(PendingAction.DISCONNECT)) return
-            val stopRequestId = operationIds.incrementAndGet()
-            deletingNetworkId.value = normalized
-            val started = runCatching {
-                startService(
-                    Intent(this, ZeroTierVpnService::class.java)
-                        .setAction(ZeroTierVpnService.ACTION_DISCONNECT)
-                        .putExtra(ZeroTierVpnService.EXTRA_STOP_REQUEST_ID, stopRequestId),
-                )
-            }.onFailure {
-                DiagnosticLog.append("Could not stop the active network before deleting it: ${it.message}")
-            }.isSuccess
-            if (!started) {
-                deletingNetworkId.value = ""
-                finishAction(PendingAction.DISCONNECT)
-                return
-            }
-            permissionDenied.value = false
-            TunnelState.clearError()
-            lifecycleScope.launch {
-                val stopped = withTimeoutOrNull(ACTION_TIMEOUT_MILLIS) {
-                    TunnelState.state.first {
-                        stopRequestCompleted(stopRequestId, it.sessionStopCompletedRequestId)
-                    }
-                } != null
-                if (stopped) {
-                    removeSavedNetwork(normalized)
-                } else {
-                    DiagnosticLog.append("Timed out stopping the active network; the saved profile was kept")
-                }
-                deletingNetworkId.value = ""
-                finishAction(PendingAction.DISCONNECT)
-            }
-        } else {
-            removeSavedNetwork(normalized)
-        }
-    }
-
     private fun removeSavedNetwork(networkId: String) {
         val updated = NetworkProfileStore.remove(this, networkId)
         if (updated == null) {
             DiagnosticLog.append("Could not delete saved network $networkId")
         } else {
             applyNetworkProfileState(updated)
+            // Removing the profile also drops route rules that targeted it.
+            if (TunnelState.state.value.tunnelActive) {
+                if (pendingAction.value == null) {
+                    sendFireAndForgetSync()
+                } else {
+                    routeRuleSyncPending = true
+                }
+            }
         }
     }
 
-    private fun applyNetworkProfileState(state: NetworkProfileState) {
-        savedNetworks.value = state
-        savedNetworkId.value = state.selectedNetworkId
+    private fun setRouteRule(key: String, networkId: String?): Boolean {
+        val updated = NetworkProfileStore.setRouteRule(this, key, networkId) ?: return false
+        applyNetworkProfileState(updated)
+        if (TunnelState.state.value.tunnelActive) {
+            if (pendingAction.value == null) {
+                sendFireAndForgetSync()
+            } else {
+                routeRuleSyncPending = true
+            }
+        }
+        return true
     }
 
-    private fun requestNotificationPermissionThenVpn(networkId: String) {
+    private fun applyNetworkProfileState(state: NetworkProfileState) {
+        networkProfiles.value = state
+    }
+
+    private fun requestNotificationPermissionThenVpn() {
+        if (pendingAction.value?.kind != PendingKind.CONNECT) return
         val alreadyGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         if (alreadyGranted) {
-            requestVpnPermission(networkId)
+            requestVpnPermission()
             return
         }
         permissionPending.value = true
@@ -328,15 +432,12 @@ class MainActivity : ComponentActivity() {
         if (!launched) {
             permissionPending.value = false
             DiagnosticLog.append("Could not request notification permission; continuing without notification access")
-            requestVpnPermission(networkId)
+            requestVpnPermission()
         }
     }
 
-    private fun requestVpnPermission(networkId: String) {
-        if (!isValidNetworkId(networkId)) {
-            finishAction(PendingAction.CONNECT)
-            return
-        }
+    private fun requestVpnPermission() {
+        if (pendingAction.value?.kind != PendingKind.CONNECT) return
         val permissionIntent = VpnService.prepare(this)
         if (permissionIntent != null) {
             permissionPending.value = true
@@ -346,10 +447,10 @@ class MainActivity : ComponentActivity() {
             if (!launched) {
                 permissionPending.value = false
                 markPermissionDenied()
-                finishAction(PendingAction.CONNECT)
+                finishAction()
             }
         } else {
-            startTunnel(networkId)
+            pendingAction.value?.let(::startTunnel)
         }
     }
 
@@ -364,16 +465,16 @@ class MainActivity : ComponentActivity() {
                 "Notification permission was not granted; continuing without notification access"
             },
         )
-        requestVpnPermission(pendingConnectNetworkId.value.ifBlank { savedNetworkId.value })
+        requestVpnPermission()
     }
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         permissionPending.value = false
         if (it.resultCode == RESULT_OK) {
-            startTunnel(pendingConnectNetworkId.value.ifBlank { savedNetworkId.value })
+            pendingAction.value?.let(::startTunnel)
         } else {
             markPermissionDenied()
-            finishAction(PendingAction.CONNECT)
+            finishAction()
         }
     }
 
@@ -382,18 +483,11 @@ class MainActivity : ComponentActivity() {
         DiagnosticLog.append("VPN permission was not granted")
     }
 
-    private fun startTunnel(networkId: String) {
-        if (!isValidNetworkId(networkId)) {
-            finishAction(PendingAction.CONNECT)
-            return
-        }
+    private fun startTunnel(action: PendingAction) {
+        if (action.kind != PendingKind.CONNECT) return
         val intent = Intent(this, ZeroTierVpnService::class.java)
             .setAction(ZeroTierVpnService.ACTION_CONNECT)
-            .putExtra(ZeroTierVpnService.EXTRA_NETWORK_ID, networkId)
-            .putExtra(
-                ZeroTierVpnService.EXTRA_CONNECT_REQUEST_ID,
-                pendingConnectRequestId.value ?: 0L,
-            )
+            .putExtra(ZeroTierVpnService.EXTRA_CONNECT_REQUEST_ID, action.requestId)
         val started = runCatching {
             ContextCompat.startForegroundService(this, intent)
         }.onFailure { exception ->
@@ -404,28 +498,40 @@ class MainActivity : ComponentActivity() {
                     status = "Failed",
                     detail = message,
                     lastError = message,
-                    connectRequestId = pendingConnectRequestId.value ?: it.connectRequestId,
-                    switchingNetwork = false,
-                    switchingToNetworkId = "",
+                    connectRequestId = action.requestId,
                 )
             }
         }.isSuccess
-        if (!started) finishAction(PendingAction.CONNECT)
+        if (!started) finishAction(action)
     }
 
-    private fun stopTunnel() {
-        if (!claimAction(PendingAction.DISCONNECT)) return
-        permissionDenied.value = false
-        TunnelState.clearError()
+    private fun sendSyncRequest(requestId: Long, retryNetworkId: String = "") {
+        val intent = Intent(this, ZeroTierVpnService::class.java)
+            .setAction(ZeroTierVpnService.ACTION_SYNC_NETWORKS)
+            .putExtra(ZeroTierVpnService.EXTRA_SYNC_REQUEST_ID, requestId)
+        if (retryNetworkId.isNotBlank()) {
+            intent.putExtra(ZeroTierVpnService.EXTRA_NETWORK_ID, retryNetworkId)
+        }
         val started = runCatching {
-            startService(
-                Intent(this, ZeroTierVpnService::class.java)
-                    .setAction(ZeroTierVpnService.ACTION_DISCONNECT),
-            )
+            startService(intent)
         }.onFailure {
-            DiagnosticLog.append("Could not stop the VPN service: ${it.message}")
+            DiagnosticLog.append("Could not sync networks with the VPN service: ${it.message}")
         }.isSuccess
-        if (!started) finishAction(PendingAction.DISCONNECT)
+        if (!started) finishAction()
+    }
+
+    private fun sendFireAndForgetSync() {
+        val intent = Intent(this, ZeroTierVpnService::class.java)
+            .setAction(ZeroTierVpnService.ACTION_SYNC_NETWORKS)
+            .putExtra(
+                ZeroTierVpnService.EXTRA_SYNC_REQUEST_ID,
+                operationIds.incrementAndGet(),
+            )
+        runCatching {
+            startService(intent)
+        }.onFailure {
+            DiagnosticLog.append("Could not apply route rules to the VPN service: ${it.message}")
+        }
     }
 
     private fun requestOrbit(worldId: String, seed: String) {
