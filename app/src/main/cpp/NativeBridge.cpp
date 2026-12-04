@@ -26,9 +26,11 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "zerotier/include/ZeroTierOne.h"
+#include "zerotier/node/World.hpp"
 
 namespace {
 constexpr char kTag[] = "ZeroTierNova";
@@ -96,17 +98,119 @@ void appendJsonString(std::ostringstream& out, const char* value, size_t capacit
     out << '"';
 }
 
-std::string statePath(int type, const uint64_t id[2])
+bool ensureDirectory(const std::string& path);
+
+std::string statePath(int type, const uint64_t id[2], bool customPlanet)
 {
     switch (type) {
         case ZT_STATE_OBJECT_IDENTITY_PUBLIC: return "identity.public";
         case ZT_STATE_OBJECT_IDENTITY_SECRET: return "identity.secret";
-        case ZT_STATE_OBJECT_PLANET: return "planet";
+        case ZT_STATE_OBJECT_PLANET: return customPlanet ? "custom.planet" : "planet";
         case ZT_STATE_OBJECT_MOON: return "moons.d/" + hexId(id[0], 16) + ".moon";
         case ZT_STATE_OBJECT_PEER: return "peers.d/" + hexId(id[0], 10);
         case ZT_STATE_OBJECT_NETWORK_CONFIG: return "networks.d/" + hexId(id[0], 16) + ".conf";
         default: return {};
     }
+}
+
+bool parseWorld(const uint8_t* bytes, size_t length, ZeroTier::World& world)
+{
+    if (!bytes || length == 0 || length > ZT_WORLD_MAX_SERIALIZED_LENGTH) return false;
+    try {
+        ZeroTier::Buffer<ZT_WORLD_MAX_SERIALIZED_LENGTH> buffer(bytes, static_cast<unsigned int>(length));
+        return world.deserialize(buffer, 0) == length &&
+            (world.type() == ZeroTier::World::TYPE_PLANET || world.type() == ZeroTier::World::TYPE_MOON) &&
+            world.id() != 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool readRegularFile(const std::string& path, size_t maxLength, std::vector<uint8_t>& output)
+{
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return false;
+    struct stat fileInfo{};
+    if (fstat(fd, &fileInfo) != 0 || !S_ISREG(fileInfo.st_mode) || fileInfo.st_size <= 0 ||
+        static_cast<uint64_t>(fileInfo.st_size) > maxLength) {
+        close(fd);
+        return false;
+    }
+    output.resize(static_cast<size_t>(fileInfo.st_size));
+    size_t remaining = output.size();
+    uint8_t* cursor = output.data();
+    while (remaining) {
+        const ssize_t count = read(fd, cursor, remaining);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            output.clear();
+            return false;
+        }
+        if (count == 0) break;
+        cursor += count;
+        remaining -= static_cast<size_t>(count);
+    }
+    close(fd);
+    if (remaining != 0) output.clear();
+    return remaining == 0;
+}
+
+bool writeAtomicFile(const std::string& path, const uint8_t* bytes, size_t length)
+{
+    constexpr size_t kMaximumStateObjectSize = 16 * 1024 * 1024;
+    if (!bytes || length == 0 || length > kMaximumStateObjectSize) return false;
+    const auto slash = path.find_last_of('/');
+    if (slash == std::string::npos || !ensureDirectory(path.substr(0, slash))) return false;
+    static std::atomic<uint64_t> sequence{0};
+    const std::string temporary = path + ".tmp." + std::to_string(getpid()) + "." +
+        std::to_string(sequence.fetch_add(1));
+    const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    size_t remaining = length;
+    const uint8_t* cursor = bytes;
+    bool okay = true;
+    while (remaining) {
+        const ssize_t written = write(fd, cursor, remaining);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            okay = false;
+            break;
+        }
+        cursor += written;
+        remaining -= static_cast<size_t>(written);
+    }
+    if (!okay || remaining != 0 || fsync(fd) != 0 || fchmod(fd, 0600) != 0) okay = false;
+    close(fd);
+    if (okay && rename(temporary.c_str(), path.c_str()) == 0) {
+        const std::string parent = path.substr(0, slash);
+        const int directoryFd = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (directoryFd >= 0) {
+            fsync(directoryFd);
+            close(directoryFd);
+        }
+        return true;
+    }
+    unlink(temporary.c_str());
+    return false;
+}
+
+std::vector<std::string> worldInfoLines(const ZeroTier::World& world)
+{
+    std::vector<std::string> lines;
+    lines.push_back(std::to_string(static_cast<int>(world.type())) + "\t" +
+        hexId(world.id(), 16) + "\t" + std::to_string(world.timestamp()));
+    for (const auto& root : world.roots()) {
+        std::string line = hexId(root.identity.address().toInt(), 10);
+        for (const auto& endpoint : root.stableEndpoints) {
+            char text[64]{};
+            endpoint.toString(text);
+            line += "\t";
+            line += text;
+        }
+        lines.push_back(std::move(line));
+    }
+    return lines;
 }
 
 bool ensureDirectory(const std::string& path)
@@ -118,8 +222,8 @@ bool ensureDirectory(const std::string& path)
 
 class Bridge {
 public:
-    Bridge(JavaVM* vm, jobject callbacks, std::string stateDir)
-        : vm_(vm), stateDir_(std::move(stateDir))
+    Bridge(JavaVM* vm, jobject callbacks, std::string stateDir, bool customPlanet)
+        : vm_(vm), stateDir_(std::move(stateDir)), customPlanet_(customPlanet)
     {
         JNIEnv* env = nullptr;
         if (vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
@@ -190,7 +294,9 @@ public:
     int orbit(uint64_t moonWorldId, uint64_t moonSeed)
     {
         return invoke([this, moonWorldId, moonSeed] {
-            return node_ ? ZT_Node_orbit(node_, nullptr, moonWorldId, moonSeed) : ZT_RESULT_FATAL_ERROR_INTERNAL;
+            if (!node_) return static_cast<int>(ZT_RESULT_FATAL_ERROR_INTERNAL);
+            suppressedMoonIds_.erase(moonWorldId);
+            return static_cast<int>(ZT_Node_orbit(node_, nullptr, moonWorldId, moonSeed));
         });
     }
 
@@ -274,6 +380,42 @@ public:
             if (error) return -1;
             return present ? 1 : 0;
         }, -1);
+    }
+
+    int importMoon(uint64_t worldId, std::vector<uint8_t> bytes)
+    {
+        return invoke([this, worldId, bytes = std::move(bytes)]() mutable {
+            ZeroTier::World candidate;
+            if (!node_ || !parseWorld(bytes.data(), bytes.size(), candidate) ||
+                candidate.type() != ZeroTier::World::TYPE_MOON || candidate.id() != worldId) {
+                return static_cast<int>(ZT_RESULT_FATAL_ERROR_INTERNAL);
+            }
+            std::vector<uint8_t> existing;
+            if (readRegularFile(moonFilePath(worldId), ZT_WORLD_MAX_SERIALIZED_LENGTH, existing) &&
+                existing == bytes) {
+                return static_cast<int>(ZT_RESULT_OK);
+            }
+            pendingMoonImportId_ = worldId;
+            pendingMoonImport_ = std::move(bytes);
+            pendingMoonImportStored_ = false;
+            suppressedMoonIds_.erase(worldId);
+            const int result = ZT_Node_orbit(node_, this, worldId, 0);
+            const bool stored = pendingMoonImportStored_;
+            pendingMoonImportId_ = 0;
+            pendingMoonImport_.clear();
+            pendingMoonImportStored_ = false;
+            if (result != ZT_RESULT_OK) return result;
+            return stored ? static_cast<int>(ZT_RESULT_OK) : -1000;
+        });
+    }
+
+    int removeMoonFileLocally(uint64_t worldId)
+    {
+        return invoke([this, worldId] {
+            suppressedMoonIds_.insert(worldId);
+            if (unlink(moonFilePath(worldId).c_str()) == 0 || errno == ENOENT) return 0;
+            return -1;
+        });
     }
 
 private:
@@ -440,6 +582,18 @@ private:
             notifyEvent(1, "Cannot create private ZeroTier state directory");
             return;
         }
+        if (customPlanet_) {
+            std::vector<uint8_t> bytes;
+            ZeroTier::World planet;
+            if (!readRegularFile(stateDir_ + "/custom.planet", ZT_WORLD_MAX_SERIALIZED_LENGTH, bytes) ||
+                !parseWorld(bytes.data(), bytes.size(), planet) ||
+                planet.type() != ZeroTier::World::TYPE_PLANET) {
+                initFailed_ = true;
+                initCondition_.notify_all();
+                notifyEvent(1, "Selected custom Planet file is missing or invalid");
+                return;
+            }
+        }
 
         ZT_Node_Callbacks callbacks{};
         callbacks.version = 0;
@@ -472,8 +626,9 @@ private:
                          const uint64_t id[2], const void* data, int length)
     {
         Bridge* bridge = self(user);
-        const std::string relative = statePath(type, id);
+        const std::string relative = statePath(type, id, bridge->customPlanet_);
         if (relative.empty()) return;
+        if (type == ZT_STATE_OBJECT_MOON && bridge->suppressedMoonIds_.count(id[0])) return;
         const std::string path = bridge->stateDir_ + "/" + relative;
         if (length < 0) {
             if (unlink(path.c_str()) != 0 && errno != ENOENT) {
@@ -482,38 +637,29 @@ private:
             }
             return;
         }
-        const auto slash = path.find_last_of('/');
-        if (slash != std::string::npos) ensureDirectory(path.substr(0, slash));
-        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        if (fd < 0) {
+        const bool written = writeAtomicFile(path, static_cast<const uint8_t*>(data),
+            static_cast<size_t>(length));
+        if (!written) {
             __android_log_print(ANDROID_LOG_ERROR, kTag,
-                "Cannot open Core state %s: %s", path.c_str(), std::strerror(errno));
+                "Cannot atomically write Core state %s: %s", path.c_str(), std::strerror(errno));
             return;
         }
-        const auto* bytes = static_cast<const uint8_t*>(data);
-        size_t remaining = static_cast<size_t>(length);
-        while (remaining) {
-            const ssize_t written = write(fd, bytes, remaining);
-            if (written < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            bytes += written;
-            remaining -= static_cast<size_t>(written);
+        if (type == ZT_STATE_OBJECT_MOON && id[0] == bridge->pendingMoonImportId_) {
+            bridge->pendingMoonImportStored_ = true;
         }
-        if (remaining != 0) {
-            __android_log_print(ANDROID_LOG_ERROR, kTag,
-                "Incomplete Core state write %s: %s", path.c_str(), std::strerror(errno));
-        }
-        fchmod(fd, 0600);
-        close(fd);
     }
 
     static int stateGet(ZT_Node*, void* user, void*, ZT_StateObjectType type,
                         const uint64_t id[2], void* buffer, unsigned int maxLength)
     {
         Bridge* bridge = self(user);
-        const std::string relative = statePath(type, id);
+        if (type == ZT_STATE_OBJECT_MOON && id[0] == bridge->pendingMoonImportId_ &&
+            !bridge->pendingMoonImport_.empty()) {
+            if (bridge->pendingMoonImport_.size() > maxLength) return -1;
+            std::memcpy(buffer, bridge->pendingMoonImport_.data(), bridge->pendingMoonImport_.size());
+            return static_cast<int>(bridge->pendingMoonImport_.size());
+        }
+        const std::string relative = statePath(type, id, bridge->customPlanet_);
         if (relative.empty()) return -1;
         const std::string path = bridge->stateDir_ + "/" + relative;
         const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -823,7 +969,12 @@ private:
     JavaVM* vm_;
     jobject callbacks_ = nullptr;
     std::string stateDir_;
+    bool customPlanet_ = false;
     ZT_Node* node_ = nullptr;
+    uint64_t pendingMoonImportId_ = 0;
+    std::vector<uint8_t> pendingMoonImport_;
+    bool pendingMoonImportStored_ = false;
+    std::unordered_set<uint64_t> suppressedMoonIds_;
     // Worker-thread-only configuration revision state. Revisions are never 0;
     // 0 is the revision reported for DOWN/DESTROY and for unknown operations.
     std::unordered_map<uint64_t, uint64_t> networkRevisions_;
@@ -853,6 +1004,49 @@ jbyteArray byteArray(JNIEnv* env, jbyteArray input, std::vector<uint8_t>& output
     return input;
 }
 
+bool copyWorldByteArray(JNIEnv* env, jbyteArray input, std::vector<uint8_t>& output)
+{
+    if (!input) return false;
+    const jsize length = env->GetArrayLength(input);
+    if (length <= 0 || static_cast<size_t>(length) > ZT_WORLD_MAX_SERIALIZED_LENGTH) return false;
+    output.resize(static_cast<size_t>(length));
+    env->GetByteArrayRegion(input, 0, length, reinterpret_cast<jbyte*>(output.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        output.clear();
+        return false;
+    }
+    return true;
+}
+
+jobjectArray stringArray(JNIEnv* env, const std::vector<std::string>& values)
+{
+    const jclass stringClass = env->FindClass("java/lang/String");
+    if (!stringClass) return nullptr;
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(values.size()), stringClass, nullptr);
+    if (!result) {
+        env->DeleteLocalRef(stringClass);
+        return nullptr;
+    }
+    for (size_t index = 0; index < values.size(); ++index) {
+        const jstring value = env->NewStringUTF(values[index].c_str());
+        if (!value || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (value) env->DeleteLocalRef(value);
+            env->DeleteLocalRef(stringClass);
+            return result;
+        }
+        env->SetObjectArrayElement(result, static_cast<jsize>(index), value);
+        env->DeleteLocalRef(value);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            break;
+        }
+    }
+    env->DeleteLocalRef(stringClass);
+    return result;
+}
+
 uint64_t parseHex(JNIEnv* env, jstring value)
 {
     const char* chars = env->GetStringUTFChars(value, nullptr);
@@ -868,7 +1062,8 @@ Bridge* fromHandle(jlong handle) { return reinterpret_cast<Bridge*>(handle); }
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_nova_lunavane_core_NativeCore_create(JNIEnv* env, jobject, jobject callbacks, jstring directory)
+Java_nova_lunavane_core_NativeCore_create(JNIEnv* env, jobject, jobject callbacks, jstring directory,
+                                           jboolean customPlanet)
 {
     const char* path = env->GetStringUTFChars(directory, nullptr);
     if (!path) return 0;
@@ -877,7 +1072,7 @@ Java_nova_lunavane_core_NativeCore_create(JNIEnv* env, jobject, jobject callback
     JavaVM* vm = nullptr;
     if (env->GetJavaVM(&vm) != JNI_OK) return 0;
     try {
-        auto* bridge = new Bridge(vm, callbacks, std::move(stateDir));
+        auto* bridge = new Bridge(vm, callbacks, std::move(stateDir), customPlanet == JNI_TRUE);
         if (!bridge->ready()) { delete bridge; return 0; }
         return reinterpret_cast<jlong>(bridge);
     } catch (const std::exception& exception) {
@@ -916,7 +1111,7 @@ Java_nova_lunavane_core_NativeCore_orbit(JNIEnv* env, jobject, jlong handle, jst
     if (!handle) return ZT_RESULT_FATAL_ERROR_INTERNAL;
     const uint64_t id = parseHex(env, moonWorldId);
     const uint64_t seed = parseHex(env, moonSeed);
-    if (!id || !seed) return ZT_RESULT_FATAL_ERROR_INTERNAL;
+    if (!id) return ZT_RESULT_FATAL_ERROR_INTERNAL;
     return fromHandle(handle)->orbit(id, seed);
 }
 
@@ -1023,6 +1218,73 @@ Java_nova_lunavane_core_NativeCore_nodeAddress(JNIEnv* env, jobject, jlong handl
     const std::string address = fromHandle(handle)->nodeAddress();
     if (address.empty()) return nullptr;
     return env->NewStringUTF(address.c_str());
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_nova_lunavane_core_NativeCore_inspectWorld(JNIEnv* env, jobject, jbyteArray input)
+{
+    std::vector<uint8_t> bytes;
+    if (!copyWorldByteArray(env, input, bytes)) return nullptr;
+    ZeroTier::World world;
+    if (!parseWorld(bytes.data(), bytes.size(), world)) return nullptr;
+    return stringArray(env, worldInfoLines(world));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_nova_lunavane_core_NativeCore_isWorldUpdateValid(JNIEnv* env, jobject,
+                                                       jbyteArray currentInput, jbyteArray candidateInput)
+{
+    std::vector<uint8_t> currentBytes;
+    std::vector<uint8_t> candidateBytes;
+    if (!copyWorldByteArray(env, currentInput, currentBytes) ||
+        !copyWorldByteArray(env, candidateInput, candidateBytes)) return JNI_FALSE;
+    ZeroTier::World current;
+    ZeroTier::World candidate;
+    if (!parseWorld(currentBytes.data(), currentBytes.size(), current) ||
+        !parseWorld(candidateBytes.data(), candidateBytes.size(), candidate) ||
+        current.type() != candidate.type() || current.id() != candidate.id()) return JNI_FALSE;
+    return current.shouldBeReplacedBy(candidate) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_nova_lunavane_core_NativeCore_maxWorldBytes(JNIEnv*, jobject)
+{
+    return ZT_WORLD_MAX_SERIALIZED_LENGTH;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_nova_lunavane_core_NativeCore_isCustomPlanetValid(JNIEnv* env, jobject, jstring directory)
+{
+    const char* chars = env->GetStringUTFChars(directory, nullptr);
+    if (!chars) return JNI_FALSE;
+    const std::string path = std::string(chars) + "/custom.planet";
+    env->ReleaseStringUTFChars(directory, chars);
+    std::vector<uint8_t> bytes;
+    ZeroTier::World world;
+    return readRegularFile(path, ZT_WORLD_MAX_SERIALIZED_LENGTH, bytes) &&
+        parseWorld(bytes.data(), bytes.size(), world) && world.type() == ZeroTier::World::TYPE_PLANET
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_nova_lunavane_core_NativeCore_importMoon(JNIEnv* env, jobject, jlong handle,
+                                               jstring moonWorldId, jbyteArray input)
+{
+    if (!handle) return ZT_RESULT_FATAL_ERROR_INTERNAL;
+    const uint64_t id = parseHex(env, moonWorldId);
+    std::vector<uint8_t> bytes;
+    if (!id || !copyWorldByteArray(env, input, bytes)) return ZT_RESULT_FATAL_ERROR_INTERNAL;
+    return fromHandle(handle)->importMoon(id, std::move(bytes));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_nova_lunavane_core_NativeCore_removeMoonFileLocally(JNIEnv* env, jobject, jlong handle,
+                                                          jstring moonWorldId)
+{
+    if (!handle) return -1;
+    const uint64_t id = parseHex(env, moonWorldId);
+    if (!id) return -1;
+    return fromHandle(handle)->removeMoonFileLocally(id);
 }
 
 extern "C" JNIEXPORT jint JNICALL

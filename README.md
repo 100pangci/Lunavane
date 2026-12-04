@@ -16,12 +16,14 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 通过 Android `ConnectivityManager` 观察所有非 VPN 的 Wi-Fi、蜂窝和以太网候选，先比较 validated 和 Internet 状态，再按链路类型选择；跨类型的同等候选保留当前网络，同类型的同等候选优先较新出现的网络，以支持双卡运营商切换。检测到所选底层网络变化或当前承载网络丢失时，会重建 ZeroTier Core 与 VPN TUN 会话，并按当前启用集合恢复 Join 和 Moon；UDP socket 绑定失败时依次尝试其他候选，并按 1/2/4/8/16/30 秒有限退避恢复。
 - 每个隧道会话使用 session generation 和 Core handle 校验回调与异步任务；旧会话的数据包、配置和回调不会写入新会话。
 - 对每个网络以及全局的发往 Core、写往 TUN 的数据包执行数量与字节数上限，过载时丢弃新数据包而不是无限排队。
-- 支持 Moon Orbit/Deorbit 请求；Moon world ID 和 seed 节点地址保存在应用本地。Moon 是节点级设置，不按网络复制。界面分别显示 Orbit 请求是否被接受、seed 节点是否在 Peer 列表中可见，以及“Moon 定义状态待确认”，不会仅凭 Peer 角色或可见性宣称 Moon 定义已验证。
+- 支持多个 Moon Orbit 请求与 Moon World 文件管理：可通过系统文件选择器导入/导出 Moon，查看 World ID、Root、稳定端点和来源；本地删除 Moon 文件不会发送 Deorbit，也不会删除保存的 Orbit 请求。Moon 定义是否已加载始终显示为待确认，不根据 Peer 可见性推测。
+- 在设置中管理官方或自定义 Planet，并导入、导出、切换、删除自定义文件。切换 Planet 会在会话运行时完整重建 Core、TUN 和 UDP socket；节点身份目录保持不变。导入会检查文件结构、类型和大小，并在已有同 ID World 时要求 Core 的签名更新校验通过；首次导入没有既有签名密钥可供本应用认证。
+- 开机启动和开机自动连接默认关闭。启用自动连接后，系统广播只复用现有 VPN 服务入口、完整恢复已启用网络；需要 VPN 授权时会通过通知引导打开应用，不会从后台自动打开 Activity。手动断开后，本次开机期间不再自动重连。Android Always-on VPN 未宣告为受支持。
 - 定时通过 Native worker 只读查询 Core Peer 列表，显示 Peer 地址、角色、版本、延迟和路径；查询在 Native worker 上串行执行，并释放 Core 返回的查询结果。Peer 信息是节点级的，不证明某个 Peer 属于某一网络。
 - 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、启用/禁用成员关系、逐网络配置、路由规则和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角。
 - 连接状态由节点、各虚拟网络、恢复阶段和错误状态共同推导，区分未连接、连接中、等待授权、已连接、切换网络、恢复中、恢复失败和连接错误；仅在至少一个网络已授权、实际安装且恢复阶段就绪时把该网络计为已连接，不会只凭 VPN 隧道存在就宣称连接成功。
 - 支持跟随系统、浅色和深色外观，以及 Android 12 及以上的动态取色；可关闭动态取色回退到内置品牌配色。界面提供英文和简体中文，界面文案均由 Android 字符串资源提供（LEAF/MOON/PLANET 等协议角色名和原始诊断数据除外）。
-- 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供外观、动态取色、版本、项目说明、GitHub 仓库和第三方开源许可入口。
+- 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供外观、开机策略、Planet/Moon 基础设施、版本、项目说明、GitHub 仓库和第三方开源许可入口。
 - 提供自适应 Android 启动器图标。
 
 ## 运行要求
@@ -92,17 +94,25 @@ Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。面向 `main` �
 8. 点击首页电源按钮可断开整个会话；网络卡片用于逐网络启用/禁用和离开。
 9. 物理 Wi-Fi/蜂窝网络变化会完整重建 Core、统一 TUN 和 UDP socket，并按当前启用集合恢复 Join 和 Moon，期间所有网络会短暂中断。
 
-应用可以同时维护多个已启用网络，但只有一个 ZeroTier Core 和一个统一 TUN。ZeroTier 节点身份保存在 Core 状态目录中，多网络和物理网络重建不会更换 Node ID。应用重新打开后会恢复网络列表、启用集合和路由规则，但不会自动启动 VPN 或自动 Join 网络。升级时，旧版偏好设置中的单个 Network ID 会以幂等方式迁移为已保存配置，并一次性加入启用集合；旧偏好设置项和 Identity、Moon、主题等数据不会被迁移过程删除。
+应用可以同时维护多个已启用网络，但只有一个 ZeroTier Core 和一个统一 TUN。ZeroTier 节点身份保存在 Core 状态目录中，多网络和物理网络重建不会更换 Node ID。默认情况下，应用重新打开或设备重启后不会自动启动 VPN 或自动 Join 网络；用户可在设置中分别启用开机处理和开机自动连接。自动连接会复用当前全部已启用网络，需要已获 VPN 授权，并等待现有服务的底层网络恢复流程。手动断开会抑制本次开机剩余时间内的开机自动连接。升级时，旧版偏好设置中的单个 Network ID 会以幂等方式迁移为已保存配置，并一次性加入启用集合；旧偏好设置项和 Identity、Moon、主题等数据不会被迁移过程删除。
 
 VPN 授权通过 Android 系统界面完成。隧道由 Android 前台服务运行；应用会等待 Core 返回真实网络配置和授权状态后再应用该网络的配置。首页不会仅凭服务运行状态显示“已连接”。统一 TUN 下的源地址选择和 DNS 隔离不由 Android 保证，详见 [多网络路由契约](docs/multi-network-routing.md)。
 
+开机设置位于 **设置 → 开机启动**。两个选项均默认关闭；自动连接选项会同时启用开机处理。Android 不允许此接收器直接打开 Activity：VPN 授权缺失、没有启用网络或启动失败时会保存提示并尝试发布通知，通知权限关闭时提示会在下次打开应用后显示。服务复用现有连接入口并按现有物理网络等待与恢复流程启动。Manifest 显式声明当前不支持 Android Always-on VPN。
+
 ### 配置 Moon
 
-Moon 配置可以离线预先保存。在 **Moon** 页输入 16 位十六进制 Moon world ID 和 10 位十六进制 seed 节点地址：节点未就绪时选择 **稍后提交**，配置会保存在本机并显示等待提交；节点就绪时选择 **保存并 Orbit**，应用会向 Core 提交请求并记录 Core 返回结果。同一个 Moon 可保存多个不同 Seed，重复条目会去重；节点启动时会重放已保存的 Orbit 请求。
+Moon Orbit 请求可以离线预先保存。在 **Moon** 页输入 16 位十六进制 Moon world ID 和 10 位十六进制 seed 节点地址：节点未就绪时选择 **稍后提交**，配置会保存在本机并显示等待提交；节点就绪时选择 **保存并 Orbit**，应用会向 Core 提交请求并记录 Core 返回结果。同一个 Moon 可保存多个不同 Seed，重复条目会去重；节点启动和底层网络重建时会重放已保存的 Orbit 请求及本机 Moon 文件。
 
-删除时可分别选择 **向 Core Deorbit** 或 **仅删除本地设置**。Core Deorbit 会在确认 Core Moon 文件已移除后再更新本地记录；失败或状态未知时保留本地记录。仅删除本地设置不会更改运行中的 Core。
+在 **设置 → Planet 与 Moon** 中可通过系统文件选择器导入/导出 Moon World。详情显示文件来源、World ID、timestamp、Root 和稳定端点。离线导入先原子写入应用私有状态目录；Core 运行时导入会交由 Core 校验并写入状态。Core 接受调用或文件写入不代表 Moon 定义已加载，界面不会根据 Peer 可见性推测加载结果。
 
-Moon 卡片可展开查看各 Seed 的 Peer 可见性和连接路径。Orbit 请求是否被 Core 接受、Seed Peer 是否可见、Moon 定义是否加载是三个独立状态；当前 Core API 无法确认定义是否加载，界面会继续显示“状态待确认”。
+管理 Moon 时可分别选择 **删除本地 Moon 文件** 或 **向 Core Deorbit**。本地删除只移除磁盘文件与导入标记，不发送 Deorbit、不删除保存的 Orbit 请求，也不立即移除运行中 Core 的内存定义；它可能在 Core 重建后再次通过保留的 Orbit 请求获取。Deorbit 会请求 Core 删除内存定义及状态文件，只有确认文件已移除后才清除本地 Orbit 记录；失败或状态未知时保留本地记录。
+
+### 管理 Planet
+
+在 **设置 → Planet 与 Moon** 中可查看当前官方/自定义 Planet、World ID、timestamp、Root、稳定端点和导入来源。可导入/导出文件、切换回官方 Planet，或确认后删除已保存的自定义 Planet。切换期间若 VPN 正在运行，会完整重建 Core、TUN 和 UDP socket；节点身份目录不会改变。无效自定义文件无法加载时，会回退官方 Planet 并显示提示。
+
+导入文件会先检查大小、World 序列化结构与类型。更新同 ID 且已有 World 时，必须通过 Core 的签名更新验证；首次导入没有本地先前签名密钥，应用不会声称完成来源认证。Core 原有的 World 更新签名检查保持启用。
 
 页面把以下事实分开显示，避免把“请求已提交”误认为“Moon 已验证”：
 
@@ -150,11 +160,12 @@ Manifest 声明的权限：
 
 - `INTERNET`：与 ZeroTier 网络通信。
 - `ACCESS_NETWORK_STATE`：观察底层网络变化。
+- `RECEIVE_BOOT_COMPLETED`：接收系统开机完成广播；自动连接默认关闭，不会自动打开 Activity。
 - `FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_SPECIAL_USE`：维持用户主动建立的 VPN 前台服务。
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
-应用不申请存储权限。节点身份和 Core 状态保存在应用私有目录 `files/zerotier`；已保存网络、当前选择、启用集合、路由规则和 Moon 请求保存在应用私有偏好设置中。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或诊断日志，也没有内置遥测上传流程。
+应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。
 
 首页、网络页、诊断页和截图可能显示 ZeroTier 节点地址、虚拟地址及受管路由等信息；诊断日志会记录运行状态、网络状态和部分下一跳 IP。若在 Issue 或公开讨论中分享日志或截图，请遮盖网络 ID、节点地址、局域网/虚拟地址及其他可识别信息。不要分享身份目录或任何私钥。
 
@@ -170,11 +181,14 @@ Manifest 声明的权限：
 - **IPv6 或大包异常**：统一 TUN 的 MTU 取已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，应用不会静默提升，而是抑制 IPv6 地址、路由和 DNS，此时 IPv6 不可用，IPv4（如有）仍可工作。限制说明见 [多网络路由契约](docs/multi-network-routing.md)。
 - **网络切换后暂时离线**：首页的“恢复阶段”和 **诊断** 页会显示当前恢复状态。短暂等待退避重试；若显示恢复失败（Recovery exhausted），切换一次物理网络或重新连接后会重新开始候选选择。打开 **诊断** 页查看 UDP socket、Peer 刷新和邻居解析事件。
 - **有物理网络但 UDP socket 创建失败**：查看 **诊断** 页中的 socket 错误。如果系统拒绝 `Network.bindSocket()`，或绑定后仍报 “Network is unreachable”，应用会记录原因并使用已由 `VpnService.protect()` 排除在 VPN 路由之外的默认物理路由继续发送；若 socket 创建、VPN protect 或本地端口绑定失败，则继续有限退避重试。
+- **自定义 Planet 无法加载**：检查文件 World 类型和结构；服务会回退到官方 Planet 并在设置页显示提示。若当前 World 的更新签名无效，现有文件会保留。
+- **设备重启后未自动连接**：检查 **设置 → 开机启动** 两项开关、VPN 系统授权、至少一个启用网络及 Android 通知权限。若本次开机手动断开过连接，自动连接会保持抑制直至下次启动设备。
+- **Moon 文件与 Orbit 状态不同**：设置页的本地文件删除不会 Deorbit，也不会删除保存的 Seed 请求；需要停止 Core 中已加载的定义时，请在连接后单独执行 Core Deorbit。
 - **需要提交诊断**：在 **诊断** 页选择并复制必要信息，或截取相关区域，并先遮盖前述地址和 ID。应用不会自动导出或上传诊断内容。
 
 ## 多网络真机验收建议
 
-本地验证：140 项 JVM 单元测试通过，Android Lint 无错误，Debug APK 构建成功。真机和模拟器均未执行多网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
+本地验证：148 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、51 条警告，Debug APK 构建成功。真机和模拟器均未执行多网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
 
 快速验收：
 
@@ -185,7 +199,7 @@ Manifest 声明的权限：
    ./gradlew --no-daemon :app:installDebug
    ```
 
-2. 用同包名的 v0.9.0 覆盖升级，确认保存网络、节点 ID、Moon 和外观保留，旧选中网络只迁入启用集合一次；重启后不自动连接。
+2. 用同包名的上一版本覆盖升级，确认保存网络、节点 ID、Moon、基础设施文件和外观保留，旧选中网络只迁入启用集合一次；默认开机选项关闭时重启不自动连接。
 3. 启用两个已授权网络，确认只创建一个 Core/统一 TUN，两个网络独立 Join/Leave；禁用其中一个不影响另一个。
 4. 用不同长度前缀验证全局 LPM；用相同前缀验证“选择网络/禁用”，确认未解决或禁用路由不安装且不向更宽 VPN 路由回退。
 5. 用非获胜网络的源地址访问目标，确认被丢弃且不改写源地址、不跨网转发。
@@ -194,6 +208,10 @@ Manifest 声明的权限：
 8. 在 **Moon** 页验证 Orbit/Deorbit、seed 可见性和“Moon 定义状态待确认”三者独立。
 9. 检查简中/英文、浅色/深色、动态取色、大字体、横屏、小屏和无障碍描述。
 10. 让设备休眠数分钟后唤醒，确认服务恢复且 TUN/UDP 不重复建立。
+11. 导入/导出自定义 Planet 和多个 Moon 文件，验证 World ID、Root、稳定端点、来源、文件原子替换、签名更新拒绝与旧文件保留。
+12. 在设备上验证开机设置默认关闭、自动连接需要 VPN 授权与全部已启用网络、无 Activity 自动打开、无网络/无授权通知、手动断开同次开机抑制，以及 Always-on 不受支持。
+
+详细 Planet/Moon 与开机测试步骤见[设备验收清单](docs/multi-network-device-testing.md)。
 
 调试 Native 侧事件时可观察：
 
@@ -205,23 +223,26 @@ adb logcat -s ZeroTierNova
 
 ## 开发结构
 
-- `app/src/main/java/nova/lunavane/MainActivity.kt`：Compose 入口、VPN 授权与连接/断开动作串行化、外观偏好持久化。
+- `app/src/main/java/nova/lunavane/MainActivity.kt`：Compose 入口、VPN 授权与连接/断开动作串行化、SAF World 文件导入导出、开机设置与提示状态。
 - `app/src/main/java/nova/lunavane/NetworkProfiles.kt` 与 `NetworkProfileStore.kt`：已保存网络的校验、排序、迁移、启用集合和路由规则及本地持久化；旧版选中网络只迁入启用集合一次，写入失败时保留旧数据。
 - `app/src/main/java/nova/lunavane/TunnelState.kt`：可观察的 UI 状态，以及节点、多网络摘要、恢复阶段、Peer、DNS、MTU、Moon 操作结果等只读字段。
-- `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、单一 Core/统一 TUN、逐网络 Join/Leave、UDP socket、TUN 转发、邻居解析、物理网络切换和 Peer 刷新。
+- `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、单一 Core/统一 TUN、逐网络 Join/Leave、UDP socket、TUN 转发、邻居解析、物理网络切换、World Core 操作与 Peer 刷新。
+- `BootCompletedReceiver.kt`、`BootStartup.kt`：默认关闭的开机决策、Boot ID 去重、手动断开抑制及授权/启动提示。
+- `WorldInfrastructure.kt`、`MoonStore.kt`：World 结构解析、本地文件原子存储、来源元数据、Planet 模式选择和 Moon 文件/Orbit 请求分离。
 - `app/src/main/java/nova/lunavane/vpn/NetworkContext.kt`、`NetworkMembership.kt`、`NetworkPort.kt`：网络会话上下文、配置世代、成员关系差异和逐网络端口。
 - `app/src/main/java/nova/lunavane/vpn/MultiNetworkRouting.kt`：地址族、全局 LPM、相同前缀冲突、源地址归属、DNS profile 和统一 TUN MTU 的纯逻辑决策。
 - `app/src/main/java/nova/lunavane/vpn/`：会话校验、UDP 发送结果、有界包预算、网络候选与切换策略、恢复策略/调度和 Peer 行解析等可测试逻辑。
 - `app/src/main/java/nova/lunavane/core/`：JNI 声明和 Native 回调接口。
-- `app/src/main/cpp/NativeBridge.cpp`：官方 ZeroTier C API 桥接、状态文件持久化、Peer 查询和串行 worker；网络配置 JSON 与 JNI 回调需与 Kotlin 侧保持同步。
+- `app/src/main/cpp/NativeBridge.cpp`：官方 ZeroTier C API 桥接、原子状态文件持久化、World 类型/签名更新校验、Moon 导入和 Peer 查询；所有 JNI 方法需与 Kotlin 声明保持同步。
 - `app/src/main/cpp/zerotier/`：固定版本 ZeroTier Core 源码及其依赖。
 - `app/src/main/java/nova/lunavane/ui/`：四页 Compose 界面、Material 3 主题、连接状态映射、输入校验和通用组件；`ui/components/` 放置电源按钮、品牌标记、路径卡片等复用组件。
 - `app/src/main/res/values/`、`app/src/main/res/values-night/` 与 `app/src/main/res/values-zh-rCN/`：英文和简体中文文案，以及日间/夜间启动主题与颜色。
 - `app/src/test/java/nova/lunavane/vpn/`：本地 JVM 单元测试，覆盖会话校验、发送结果、恢复策略和调度、候选选择、包预算、Peer 解析、多网络路由决策、网络成员关系和网络端口。
 - `app/src/test/java/nova/lunavane/ui/`：连接状态推导、输入校验和 Moon 分组的本地单元测试。
 - `app/src/test/java/nova/lunavane/NetworkProfilesTest.kt`：网络列表迁移、去重、重命名、选择、删除、排序、最近使用、启用集合和路由规则状态。
-- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md` 与 `docs/multi-network-device-testing.md`：多网络架构审计、路由契约和设备验收清单。
-- `docs/v0.10.0-release-notes.md`：v0.10.0 多网络发布说明草稿、升级兼容和验证状态。
+- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md` 与 `docs/multi-network-device-testing.md`：多网络架构审计、Planet/Moon/开机生命周期、路由契约和扩展设备验收清单。
+- `docs/v0.10.0-release-notes.md`：v0.10.0 多网络发布说明草稿。
+- `docs/v0.11.0-release-notes.md`：自建基础设施与开机启动发布说明草稿。
 
 ## 已知限制
 
@@ -236,6 +257,8 @@ adb logcat -s ZeroTierNova
 - 界面不显示连接时长、传输速率或流量统计。应用目前没有可靠的本地统计数据源，因此不会用估算值或伪造值填充这些指标；Peer 延迟仅显示 Core 实际返回的字段。
 - 网络连通性依赖 Android 底层网络、ZeroTier 上游可达性、对端授权、受管路由和远端网关配置。网络策略阻止 UDP 时，应用不能保证连接可用。
 - Moon Orbit 请求被 Core 接受不代表 seed 已成功获取 Moon 定义；获取过程是异步的。Peer 列表也不提供指定 Moon world ID 的定义加载确认，因此界面不会把 seed 可见或 `MOON` 角色当作已验证。
+- 首次导入的 Planet/Moon 文件只检查结构、类型与大小；在没有既有同 ID World 时，Core API 没有可用于认证来源的本地更新密钥。应用会对已有 World 的更新使用 Core 签名链校验，但不声称初始文件已被认证。
+- 开机自动连接默认关闭。Android 厂商后台限制、用户撤销 VPN 授权或启动时没有可用底层网络，可能阻止或延迟服务启动；Always-on VPN 明确不受支持。
 - UDP 恢复采用有限退避；退避耗尽后应用停止自动重试，等待新的物理网络事件或用户重新连接。这不是无限重连保证。
 - 底层网络候选目前只包含 Wi-Fi、蜂窝和以太网；蓝牙共享、USB 网卡等类型的网络会被忽略，不会被选作 ZeroTier 的底层传输。
 - Peer 查询每 5 秒通过 Native worker 执行一次，其字段只包含 Core 明确初始化的数据；未被 Core 填充的 bonding 字段不会显示。

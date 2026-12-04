@@ -116,7 +116,9 @@ internal data class TunnelUiState(
     val dnsServers: List<String> = emptyList(),
     val dnsDomain: String = "",
     val moonSeeds: List<MoonSeed> = emptyList(),
+    val importedMoonIds: Set<String> = emptySet(),
     val moonMessage: String = "",
+    val infrastructureMessage: String = "",
     val moonOperation: MoonOperation? = null,
     val peers: List<PeerInfo> = emptyList(),
     val peersQueried: Boolean = false,
@@ -161,7 +163,9 @@ internal object TunnelState {
         mutableState.update { current ->
             TunnelUiState(
                 moonSeeds = current.moonSeeds,
+                importedMoonIds = current.importedMoonIds,
                 moonMessage = current.moonMessage,
+                infrastructureMessage = current.infrastructureMessage,
                 moonOperation = current.moonOperation,
                 switchingNetwork = preserveSwitchingNetwork && current.switchingNetwork,
                 switchingToNetworkId = if (preserveSwitchingNetwork) current.switchingToNetworkId else "",

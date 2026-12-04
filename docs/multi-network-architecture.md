@@ -18,6 +18,16 @@
 
 配置回调接受或拒绝的是本应用虚拟端口配置，不把 Android Binder 工作或其失败同步传给 Core。Android TUN 可能需要等待多个配置一起合并；端口、授权、TUN 实际生效三者分别报告。Core worker 上的回调不能回头等待 Kotlin core executor，否则会与正在等待 JNI 返回的操作死锁。
 
+## Planet、Moon 与开机生命周期
+
+- 身份目录始终是应用私有 `files/zerotier`。Planet 模式选择保存在现有私有偏好设置中；官方 Planet 使用 `planet`，自定义 Planet 使用 `custom.planet`。Native state callbacks 根据模式选择路径，其余 identity、network、peer 状态路径保持原样。切换或删除 Planet 时完整重建 Core、TUN 和 UDP socket，不创建新身份目录。
+- 文件选择器返回的数据先在 Kotlin 校验字节数，再由 `World::deserialize()` 检查完整结构、World 类型与非零 ID；Moon/Planet 通过 `AtomicFile` 原子写入固定的私有路径。已有同 ID World 更新必须通过 vendored Core `World::shouldBeReplacedBy()` 的更新检查才可替换。首次本地 World 没有此前可信 World 的更新密钥，应用不会把结构校验表述为来源认证。
+- Moon 文件保存在 `moons.d/<16位World ID>.moon`，Orbit seed 请求与导入文件分别持久化。Core 不自动扫描 Moon 目录，因此会话初始化时合并已导入 ID 与磁盘上结构有效的 Moon 文件，并对每个 ID 通过 Core `orbit(id, 0)` 请求加载，再恢复保存的非零 Seed 请求。Core 接受调用或写入状态文件不等同于 Moon 已加载的可验证确认；UI 始终保持定义状态待确认。
+- 活动会话中的 Moon 导入和本地文件删除排入同一 Kotlin Core executor；任务在队列内检查当前会话与 Core handle，Core 启动期间不会并发改写其 Moon 状态文件，Core 已停止时才走离线文件存储路径。本地删除只移除该文件及本地导入标记，不发送 Deorbit、不删除 Orbit seeds。活动 Core 中的定义可继续保留至 Core 重建；保存的 Orbit seeds 也可能在之后重新获取该 Moon。Core Deorbit 则由 Core 移除内存定义和状态文件，应用仅在文件删除确认后清理本地 Orbit 记录。
+- `BOOT_COMPLETED` 由只接收系统保护广播的导出 receiver 处理，默认设置关闭，组件不在启动时打开 Activity。`startOnBoot` 可发出状态通知；`autoConnectOnBoot` 还要求 VPN 授权和非空的完整启用网络集合，并复用现有 `ACTION_CONNECT` 与底层网络等待流程。Boot ID 去重同一次广播，手动断开记录当前 Boot ID 并阻止同次开机自动重连。Always-on 元数据显式设置为不支持，因为服务不具备系统无 Intent 自动恢复的入口。
+
+这类状态在 Core 重建后从应用私有目录和偏好设置恢复；没有新增上行配置同步或独立常驻监听服务。
+
 ### Lunavane 本地帧补丁
 
 vendored `node/Switch.cpp` 原先把两类本地帧投递放到 detach 的 `std::thread`：IPv6 NDP 仿真回复，以及目标 MAC 为本机时的重注入。这些线程不受 `ZT_Node` 生命周期管理，可能在节点/桥接销毁后仍调用 `putFrame`，也会让 `onVirtualFrame` 离开 Core worker。
@@ -31,4 +41,4 @@ Lunavane 的 `CMakeLists.txt` 以 `LUNAVANE_SYNC_LOCAL_FRAME` 宏 opt-in，仅�
 1. 保存的配置不等于目标连接集合；目标集合不等于 Core 成员集合，也不等于已安装到 Android 的地址/路由。
 2. Kotlin core executor 串行化成员变更和 Core 操作。配置回调先验收成员与当前 Core，再合并短时间内的变更并在独立执行器应用 Android TUN。Android 安装视图和实际接口描述符分开比较：只改变调度、状态或下一跳时不必重建接口。
 3. TUN 成功替换后切换包视图；失败不报告新配置已安装。网络移除首先停止该网络数据路径，Core Leave 后只清理该上下文；最后一个目标离开时停止会话。
-4. Wi‑Fi/蜂窝/双卡切换仍通过原有恢复逻辑完整重建 Core、TUN、UDP。目标集合不随运行态清空，旧回调不能进入新会话。持久化身份目录、Moon、签名和启动行为不变。
+4. Wi‑Fi/蜂窝/双卡切换仍通过原有恢复逻辑完整重建 Core、TUN、UDP。目标集合不随运行态清空，旧回调不能进入新会话。身份目录和 Core 的 World 签名更新机制保持不变；启动仅在用户启用开机选项后按上述策略执行。

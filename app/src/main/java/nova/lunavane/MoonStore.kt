@@ -1,6 +1,7 @@
 package nova.lunavane
 
 import android.content.Context
+import android.util.Base64
 
 internal data class MoonSeed(val worldId: String, val seed: String)
 
@@ -13,6 +14,8 @@ internal fun mergeMoonSeed(entries: List<MoonSeed>, entry: MoonSeed): List<MoonS
 internal object MoonStore {
     private const val PREFERENCES = "nova"
     private const val KEY_MOON_SEEDS = "moonSeeds"
+    private const val KEY_IMPORTED_MOON_IDS = "importedMoonWorldIds"
+    private const val KEY_IMPORTED_MOON_SOURCES = "importedMoonSources"
 
     fun read(context: Context): List<MoonSeed> = context
         .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -36,11 +39,71 @@ internal object MoonStore {
 
     fun save(context: Context, entries: List<MoonSeed>): Boolean {
         val values = entries.map { "${it.worldId}:${it.seed}" }.toSet()
+        val imported = readImportedWorldIds(context)
         return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit()
             .putStringSet(KEY_MOON_SEEDS, values)
+            .putStringSet(KEY_IMPORTED_MOON_IDS, imported)
             .commit()
     }
+
+    fun readImportedWorldIds(context: Context): Set<String> = context
+        .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        .getStringSet(KEY_IMPORTED_MOON_IDS, emptySet())
+        .orEmpty()
+        .mapNotNull(::normalizeWorldId)
+        .toSet()
+
+    fun addImportedWorld(context: Context, worldId: String, sourceName: String? = null): Boolean {
+        val normalized = normalizeWorldId(worldId) ?: return false
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val current = preferences.getStringSet(KEY_IMPORTED_MOON_IDS, emptySet()).orEmpty()
+        val sources = readSourceMap(preferences.getStringSet(KEY_IMPORTED_MOON_SOURCES, emptySet()).orEmpty())
+        val cleanName = sourceName?.let(::sanitizeSourceName)
+        val selectedName = cleanName ?: sources[normalized] ?: "Imported Moon file"
+        val updatedSources = sources + (normalized to selectedName)
+        return preferences.edit()
+            .putStringSet(KEY_IMPORTED_MOON_IDS, current + normalized)
+            .putStringSet(KEY_IMPORTED_MOON_SOURCES, encodeSourceMap(updatedSources))
+            .commit()
+    }
+
+    fun readImportedSource(context: Context, worldId: String): String? {
+        val normalized = normalizeWorldId(worldId) ?: return null
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        return readSourceMap(preferences.getStringSet(KEY_IMPORTED_MOON_SOURCES, emptySet()).orEmpty())[normalized]
+    }
+
+    fun removeImportedWorld(context: Context, worldId: String): Boolean {
+        val normalized = normalizeWorldId(worldId) ?: return false
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val current = preferences.getStringSet(KEY_IMPORTED_MOON_IDS, emptySet()).orEmpty()
+        val sources = readSourceMap(preferences.getStringSet(KEY_IMPORTED_MOON_SOURCES, emptySet()).orEmpty()) - normalized
+        return preferences.edit()
+            .putStringSet(KEY_IMPORTED_MOON_IDS, current - normalized)
+            .putStringSet(KEY_IMPORTED_MOON_SOURCES, encodeSourceMap(sources))
+            .commit()
+    }
+
+    private fun readSourceMap(values: Set<String>): Map<String, String> = values.mapNotNull { value ->
+        val separator = value.indexOf(':')
+        if (separator <= 0) return@mapNotNull null
+        val worldId = normalizeWorldId(value.substring(0, separator)) ?: return@mapNotNull null
+        val source = runCatching {
+            Base64.decode(value.substring(separator + 1), Base64.DEFAULT).toString(Charsets.UTF_8)
+        }.getOrNull()?.let(::sanitizeSourceName) ?: return@mapNotNull null
+        worldId to source
+    }.toMap()
+
+    private fun encodeSourceMap(values: Map<String, String>): Set<String> = values.map { (id, source) ->
+        "$id:${Base64.encodeToString(source.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}"
+    }.toSet()
+
+    private fun sanitizeSourceName(value: String): String = value
+        .filterNot(Char::isISOControl)
+        .trim()
+        .take(120)
+        .ifBlank { "Imported Moon file" }
 
     fun upsert(context: Context, entry: MoonSeed): MoonStoreResult {
         val entries = mergeMoonSeed(read(context), entry)
@@ -48,7 +111,17 @@ internal object MoonStore {
     }
 
     fun remove(context: Context, worldId: String): MoonStoreResult {
-        val entries = read(context).filterNot { it.worldId == worldId }
-        return MoonStoreResult(entries, save(context, entries))
+        val normalized = normalizeWorldId(worldId) ?: return MoonStoreResult(read(context), false)
+        val entries = read(context).filterNot { it.worldId == normalized }
+        val imported = readImportedWorldIds(context) - normalized
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val sources = readSourceMap(preferences.getStringSet(KEY_IMPORTED_MOON_SOURCES, emptySet()).orEmpty()) - normalized
+        val values = entries.map { "${it.worldId}:${it.seed}" }.toSet()
+        val persisted = preferences.edit()
+            .putStringSet(KEY_MOON_SEEDS, values)
+            .putStringSet(KEY_IMPORTED_MOON_IDS, imported)
+            .putStringSet(KEY_IMPORTED_MOON_SOURCES, encodeSourceMap(sources))
+            .commit()
+        return MoonStoreResult(entries, persisted)
     }
 }
