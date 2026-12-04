@@ -3,7 +3,21 @@ package nova.lunavane.vpn
 import org.json.JSONObject
 
 internal data class AddressConfig(val address: String, val prefix: Int)
-internal data class RouteConfig(val address: String, val prefix: Int, val gateway: String? = null)
+
+internal enum class RouteSource {
+    CONTROLLER,
+    CLIENT_CUSTOM,
+}
+
+internal data class RouteConfig(
+    val address: String,
+    val prefix: Int,
+    val gateway: String? = null,
+    val source: RouteSource = RouteSource.CONTROLLER,
+    val customId: String? = null,
+    val note: String = "",
+)
+
 internal data class MulticastConfig(val mac: Long, val adi: Long)
 
 internal data class NetworkConfig(

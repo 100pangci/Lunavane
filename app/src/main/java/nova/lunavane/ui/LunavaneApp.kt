@@ -41,12 +41,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
+import nova.lunavane.ConfigurationApplyMode
+import nova.lunavane.ConfigurationImportSession
 import nova.lunavane.DiagnosticEntry
 import nova.lunavane.InfrastructureSnapshot
+import nova.lunavane.InstalledApplicationList
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
 import nova.lunavane.ui.components.BrandMark
+import nova.lunavane.vpn.TrafficRoutingConfig
 
 internal enum class AppTab {
     HOME,
@@ -62,6 +66,10 @@ internal fun LunavaneApp(
     profiles: List<SavedNetwork>,
     enabledNetworkIds: Set<String>,
     routeRules: Map<String, String>,
+    trafficRouting: TrafficRoutingConfig,
+    installedApplications: InstalledApplicationList,
+    configurationPreview: ConfigurationImportSession?,
+    configurationImportError: String?,
     actionPending: Boolean,
     pendingNetworkId: String,
     permissionDenied: Boolean,
@@ -92,6 +100,12 @@ internal fun LunavaneApp(
     onSetNetworkEnabled: (String, Boolean) -> Unit,
     onRetryNetwork: (String) -> Unit,
     onSetRouteRule: (String, String?) -> Boolean,
+    onSaveTrafficRouting: (TrafficRoutingConfig) -> Boolean,
+    onReloadApplications: () -> Unit,
+    onImportConfiguration: () -> Unit,
+    onExportConfiguration: () -> Unit,
+    onDismissConfigurationPreview: () -> Unit,
+    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
     onAddNetwork: (String, String) -> Boolean,
     onRenameNetwork: (String, String) -> Boolean,
     onDeleteNetwork: (String) -> Unit,
@@ -232,6 +246,11 @@ internal fun LunavaneApp(
                         infrastructure = infrastructure,
                         infrastructureMessage = infrastructureMessage,
                         tunnelState = state,
+                        profiles = profiles,
+                        trafficRouting = trafficRouting,
+                        installedApplications = installedApplications,
+                        configurationPreview = configurationPreview,
+                        configurationImportError = configurationImportError,
                         onThemeModeChange = onThemeModeChange,
                         onDynamicColorChange = onDynamicColorChange,
                         onSetStartOnBoot = onSetStartOnBoot,
@@ -246,6 +265,12 @@ internal fun LunavaneApp(
                         onExportMoon = onExportMoon,
                         onDeleteMoonFile = onDeleteMoonFile,
                         onDeorbitMoon = onDeorbitManagedMoon,
+                        onSaveTrafficRouting = onSaveTrafficRouting,
+                        onReloadApplications = onReloadApplications,
+                        onImportConfiguration = onImportConfiguration,
+                        onExportConfiguration = onExportConfiguration,
+                        onDismissConfigurationPreview = onDismissConfigurationPreview,
+                        onApplyConfiguration = onApplyConfiguration,
                         onOpenPage = { settingsPage = it },
                     )
                 }
@@ -290,6 +315,8 @@ private fun ShellTopBar(
                 SettingsPage.ABOUT -> stringResource(R.string.about_title)
                 SettingsPage.LICENSES -> stringResource(R.string.licenses_title)
                 SettingsPage.INFRASTRUCTURE -> stringResource(R.string.infrastructure_settings_title)
+                SettingsPage.TRAFFIC_ROUTING -> stringResource(R.string.traffic_routing_title)
+                SettingsPage.CONFIGURATION -> stringResource(R.string.configuration_transfer_title)
             }
         }
     }

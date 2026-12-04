@@ -40,12 +40,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
+import nova.lunavane.ConfigurationApplyMode
+import nova.lunavane.ConfigurationImportSession
 import nova.lunavane.InfrastructureSnapshot
+import nova.lunavane.InstalledApplicationList
 import nova.lunavane.MoonFileEntry
 import nova.lunavane.R
 import nova.lunavane.TunnelUiState
 import nova.lunavane.WorldInfo
 import nova.lunavane.WorldType
+import nova.lunavane.SavedNetwork
+import nova.lunavane.vpn.TrafficRoutingConfig
 import nova.lunavane.ui.components.BrandMark
 import nova.lunavane.ui.components.ClickableRow
 import nova.lunavane.ui.components.DataRow
@@ -59,6 +64,8 @@ internal enum class SettingsPage {
     ABOUT,
     LICENSES,
     INFRASTRUCTURE,
+    TRAFFIC_ROUTING,
+    CONFIGURATION,
 }
 
 @Composable
@@ -73,6 +80,11 @@ internal fun SettingsScreen(
     infrastructure: InfrastructureSnapshot,
     infrastructureMessage: String,
     tunnelState: TunnelUiState,
+    profiles: List<SavedNetwork>,
+    trafficRouting: TrafficRoutingConfig,
+    installedApplications: InstalledApplicationList,
+    configurationPreview: ConfigurationImportSession?,
+    configurationImportError: String?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onSetStartOnBoot: (Boolean) -> Unit,
@@ -87,6 +99,12 @@ internal fun SettingsScreen(
     onExportMoon: (String) -> Unit,
     onDeleteMoonFile: (String) -> Unit,
     onDeorbitMoon: (String) -> Unit,
+    onSaveTrafficRouting: (TrafficRoutingConfig) -> Boolean,
+    onReloadApplications: () -> Unit,
+    onImportConfiguration: () -> Unit,
+    onExportConfiguration: () -> Unit,
+    onDismissConfigurationPreview: () -> Unit,
+    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
     when (page) {
@@ -119,6 +137,22 @@ internal fun SettingsScreen(
             onExportMoon = onExportMoon,
             onDeleteMoonFile = onDeleteMoonFile,
             onDeorbitMoon = onDeorbitMoon,
+        )
+        SettingsPage.TRAFFIC_ROUTING -> TrafficRoutingSettingsScreen(
+            config = trafficRouting,
+            profiles = profiles,
+            tunnelState = tunnelState,
+            installedApplications = installedApplications,
+            onReloadApplications = onReloadApplications,
+            onSave = onSaveTrafficRouting,
+        )
+        SettingsPage.CONFIGURATION -> ConfigurationSettingsScreen(
+            preview = configurationPreview,
+            importError = configurationImportError,
+            onImport = onImportConfiguration,
+            onExport = onExportConfiguration,
+            onDismissPreview = onDismissConfigurationPreview,
+            onApply = onApplyConfiguration,
         )
     }
 }
@@ -239,6 +273,36 @@ private fun SettingsRoot(
                         Text(stringResource(R.string.action_dismiss))
                     }
                 }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.traffic_routing_title)) {
+                Text(
+                    text = stringResource(R.string.traffic_routing_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ClickableRow(
+                    title = stringResource(R.string.traffic_routing_manage),
+                    onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
+                    trailing = { Chevron() },
+                )
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.configuration_transfer_title)) {
+                Text(
+                    text = stringResource(R.string.configuration_transfer_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ClickableRow(
+                    title = stringResource(R.string.configuration_transfer_manage),
+                    onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
+                    trailing = { Chevron() },
+                )
             }
         }
 

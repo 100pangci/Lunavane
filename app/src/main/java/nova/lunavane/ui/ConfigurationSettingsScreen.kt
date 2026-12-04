@@ -1,0 +1,181 @@
+package nova.lunavane.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import nova.lunavane.ConfigurationApplyMode
+import nova.lunavane.ConfigurationImportSession
+import nova.lunavane.R
+import nova.lunavane.ui.components.SectionCard
+
+@Composable
+internal fun ConfigurationSettingsScreen(
+    preview: ConfigurationImportSession?,
+    importError: String?,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
+    onDismissPreview: () -> Unit,
+    onApply: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SectionCard(title = stringResource(R.string.configuration_transfer_title)) {
+            Text(
+                stringResource(R.string.configuration_transfer_summary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                stringResource(R.string.configuration_transfer_privacy),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.configuration_export))
+            }
+            OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.configuration_import))
+            }
+            if (importError != null) {
+                Text(importError, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (preview != null) {
+        var mode by rememberSaveable(preview) { mutableStateOf(ConfigurationApplyMode.MERGE) }
+        var preferImported by rememberSaveable(preview) { mutableStateOf(false) }
+        var includeTraffic by rememberSaveable(preview) { mutableStateOf(false) }
+        var includeAppearance by rememberSaveable(preview) { mutableStateOf(false) }
+        var applyFailed by rememberSaveable(preview) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = onDismissPreview,
+            title = { Text(stringResource(R.string.configuration_preview_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(stringResource(
+                        R.string.configuration_preview_counts,
+                        preview.document.networks.profiles.size,
+                        preview.document.networks.enabledNetworkIds.size,
+                        preview.document.trafficRouting.customRoutes.size,
+                        preview.document.moonSeeds.size,
+                    ))
+                    if (preview.conflictingNetworkIds.isNotEmpty()) {
+                        Text(stringResource(R.string.configuration_network_conflicts))
+                        preview.conflictingNetworkIds.sorted().forEach { id ->
+                            Text(id, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (preview.conflictingRouteRuleKeys.isNotEmpty()) {
+                        Text(stringResource(R.string.configuration_route_rule_conflicts))
+                        preview.conflictingRouteRuleKeys.sorted().forEach { key ->
+                            Text(key, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (preview.trafficRoutingConflict) {
+                        Text(stringResource(R.string.configuration_traffic_conflict))
+                    }
+                    Text(stringResource(R.string.configuration_import_boot_notice))
+                    ConfigurationModeChoice(
+                        label = stringResource(R.string.configuration_merge),
+                        selected = mode == ConfigurationApplyMode.MERGE,
+                        onClick = { mode = ConfigurationApplyMode.MERGE; applyFailed = false },
+                    )
+                    ConfigurationModeChoice(
+                        label = stringResource(R.string.configuration_overwrite),
+                        selected = mode == ConfigurationApplyMode.OVERWRITE,
+                        onClick = {
+                            mode = ConfigurationApplyMode.OVERWRITE
+                            includeTraffic = true
+                            includeAppearance = true
+                            applyFailed = false
+                        },
+                    )
+                    ConfigurationToggle(
+                        title = stringResource(R.string.configuration_use_imported_conflicts),
+                        checked = preferImported,
+                        onCheckedChange = { preferImported = it },
+                    )
+                    ConfigurationToggle(
+                        title = stringResource(R.string.configuration_import_traffic),
+                        checked = includeTraffic,
+                        onCheckedChange = { includeTraffic = it },
+                    )
+                    ConfigurationToggle(
+                        title = stringResource(R.string.configuration_import_appearance),
+                        checked = includeAppearance,
+                        onCheckedChange = { includeAppearance = it },
+                    )
+                    if (applyFailed) {
+                        Text(
+                            stringResource(R.string.configuration_apply_failed),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (onApply(mode, preferImported, includeTraffic, includeAppearance)) onDismissPreview()
+                    else applyFailed = true
+                }) { Text(stringResource(R.string.configuration_apply)) }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPreview) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConfigurationModeChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun ConfigurationToggle(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(title, style = MaterialTheme.typography.bodySmall)
+    }
+}

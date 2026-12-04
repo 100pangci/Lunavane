@@ -1,12 +1,16 @@
 package nova.lunavane
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.graphics.drawable.toBitmap
 import nova.lunavane.core.NativeCore
 import nova.lunavane.ui.AppearanceSettings
 import nova.lunavane.ui.LunavaneApp
@@ -28,6 +33,7 @@ import nova.lunavane.ui.NovaTheme
 import nova.lunavane.ui.ThemeMode
 import nova.lunavane.ui.isValidMoonSeed
 import nova.lunavane.ui.isValidMoonWorldId
+import nova.lunavane.vpn.TrafficRoutingConfig
 import nova.lunavane.vpn.ZeroTierVpnService
 import nova.lunavane.vpn.stopRequestCompleted
 import kotlinx.coroutines.delay
@@ -35,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
@@ -67,6 +74,13 @@ class MainActivity : ComponentActivity() {
 
     private val preferences by lazy { getSharedPreferences(PREFERENCES, MODE_PRIVATE) }
     private val networkProfiles = MutableStateFlow(NetworkProfileState())
+    private val trafficRouting = MutableStateFlow(TrafficRoutingConfig())
+    private val installedApplications = MutableStateFlow(InstalledApplicationList())
+    private val configurationImportPreview = MutableStateFlow<ConfigurationImportSession?>(null)
+    private val configurationImportError = MutableStateFlow<String?>(null)
+    private val packageLoadExecutor = Executors.newSingleThreadExecutor()
+    private val packageLoadSequence = AtomicLong()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingAction = MutableStateFlow<PendingAction?>(null)
     private val permissionPending = MutableStateFlow(false)
     private val permissionDenied = MutableStateFlow(false)
@@ -78,6 +92,17 @@ class MainActivity : ComponentActivity() {
     private var routeRuleSyncPending = false
     private var pendingWorldDocumentKind = WorldDocumentKind.PLANET
     private var pendingExportBytes: ByteArray? = null
+    private var pendingConfigurationExportBytes: ByteArray? = null
+
+    private val configurationDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importConfigurationDocument(uri)
+    }
+    private val configurationDocumentWriter = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) writeConfigurationDocument(uri)
+        else pendingConfigurationExportBytes = null
+    }
 
     private val worldDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importWorldDocument(uri, pendingWorldDocumentKind)
@@ -96,6 +121,10 @@ class MainActivity : ComponentActivity() {
             ?.let { runCatching { WorldDocumentKind.valueOf(it) }.getOrNull() }
             ?: WorldDocumentKind.PLANET
         networkProfiles.value = NetworkProfileStore.read(this)
+        val routingLoad = TrafficRoutingStore.load(this)
+        trafficRouting.value = routingLoad.config
+        routingLoad.error?.let(DiagnosticLog::append)
+        loadInstalledApplications()
         appearance.value = readAppearance()
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
@@ -120,6 +149,10 @@ class MainActivity : ComponentActivity() {
                     val state by TunnelState.state.collectAsState()
                     val diagnostics by DiagnosticLog.entries.collectAsState()
                     val profileState by networkProfiles.collectAsState()
+                    val trafficRoutingState by trafficRouting.collectAsState()
+                    val installedApplicationsState by installedApplications.collectAsState()
+                    val configurationPreviewState by configurationImportPreview.collectAsState()
+                    val configurationErrorState by configurationImportError.collectAsState()
                     val pending by pendingAction.collectAsState()
                     val awaitingPermission by permissionPending.collectAsState()
                     val wasPermissionDenied by permissionDenied.collectAsState()
@@ -223,6 +256,10 @@ class MainActivity : ComponentActivity() {
                         profiles = profileState.profiles,
                         enabledNetworkIds = profileState.enabledNetworkIds,
                         routeRules = profileState.routeRules,
+                        trafficRouting = trafficRoutingState,
+                        installedApplications = installedApplicationsState,
+                        configurationPreview = configurationPreviewState,
+                        configurationImportError = configurationErrorState,
                         actionPending = pending != null,
                         pendingNetworkId = pending?.networkId.orEmpty(),
                         permissionDenied = wasPermissionDenied,
@@ -253,6 +290,12 @@ class MainActivity : ComponentActivity() {
                         onSetNetworkEnabled = ::setNetworkEnabled,
                         onRetryNetwork = ::retryNetwork,
                         onSetRouteRule = ::setRouteRule,
+                        onSaveTrafficRouting = ::saveTrafficRouting,
+                        onReloadApplications = ::loadInstalledApplications,
+                        onImportConfiguration = ::launchConfigurationImport,
+                        onExportConfiguration = ::launchConfigurationExport,
+                        onDismissConfigurationPreview = ::dismissConfigurationPreview,
+                        onApplyConfiguration = ::applyConfigurationImportFromUi,
                         onAddNetwork = ::addNetwork,
                         onRenameNetwork = ::renameNetwork,
                         onDeleteNetwork = ::deleteNetwork,
@@ -277,6 +320,60 @@ class MainActivity : ComponentActivity() {
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
         infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        trafficRouting.value = TrafficRoutingStore.load(this).config
+        loadInstalledApplications()
+    }
+
+    override fun onDestroy() {
+        packageLoadSequence.incrementAndGet()
+        packageLoadExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun loadInstalledApplications() {
+        val request = packageLoadSequence.incrementAndGet()
+        installedApplications.value = installedApplications.value.copy(loading = true, queryFailed = false)
+        runCatching {
+            packageLoadExecutor.execute {
+                val result = runCatching {
+                    val applications = packageManager.getInstalledApplications(0)
+                        .map { info ->
+                            InstalledApplication(
+                                packageName = info.packageName,
+                                label = runCatching { info.loadLabel(packageManager).toString() }
+                                    .getOrDefault(info.packageName),
+                                isSystem = info.flags and (ApplicationInfo.FLAG_SYSTEM or
+                                    ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
+                                icon = runCatching { info.loadIcon(packageManager).toBitmap(width = 64, height = 64) }
+                                    .getOrNull(),
+                            )
+                        }
+                        .sortedWith(compareBy<InstalledApplication, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
+                            .thenBy(InstalledApplication::packageName))
+                    InstalledApplicationList(applications = applications, loading = false)
+                }.getOrElse {
+                    InstalledApplicationList(loading = false, queryFailed = true)
+                }
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && packageLoadSequence.get() == request) {
+                        installedApplications.value = result
+                    }
+                }
+            }
+        }.onFailure {
+            installedApplications.value = InstalledApplicationList(loading = false, queryFailed = true)
+        }
+    }
+
+    private fun saveTrafficRouting(config: TrafficRoutingConfig): Boolean {
+        if (!TrafficRoutingStore.write(this, config)) {
+            DiagnosticLog.append("Could not save traffic-routing preferences")
+            return false
+        }
+        trafficRouting.value = config
+        DiagnosticLog.append("Saved client traffic-routing preferences")
+        if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
+        return true
     }
 
     private fun beginAction(
@@ -892,6 +989,155 @@ class MainActivity : ComponentActivity() {
             if (written) R.string.infrastructure_export_complete
             else R.string.infrastructure_export_failed,
         )
+    }
+
+    private fun currentClientConfiguration(): ClientConfigurationDocument = ClientConfigurationDocument(
+        networks = NetworkProfileStore.read(this),
+        trafficRouting = TrafficRoutingStore.read(this),
+        appearance = appearance.value,
+        moonSeeds = MoonStore.read(this),
+        importedMoonIds = MoonStore.readImportedWorldIds(this),
+        importedMoonSources = MoonStore.readImportedSources(this),
+    )
+
+    private fun launchConfigurationImport() {
+        configurationImportError.value = null
+        configurationDocumentPicker.launch(arrayOf("application/json", "text/json", "*/*"))
+    }
+
+    private fun importConfigurationDocument(uri: Uri) {
+        val raw = runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val output = ByteArrayOutputStream(4096)
+                val buffer = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > ClientConfigurationCodec.MAX_DOCUMENT_BYTES) {
+                        throw IOException("Configuration file exceeds the supported size")
+                    }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray().toString(Charsets.UTF_8)
+            } ?: throw IOException("The selected document could not be opened")
+        }.getOrNull()
+        val document = raw?.let(ClientConfigurationCodec::decode)
+        if (document == null) {
+            configurationImportPreview.value = null
+            configurationImportError.value = getString(R.string.configuration_import_invalid)
+            DiagnosticLog.append("Rejected an invalid client configuration document")
+            return
+        }
+        configurationImportError.value = null
+        configurationImportPreview.value = previewConfigurationImport(
+            currentNetworks = NetworkProfileStore.read(this),
+            currentTraffic = trafficRouting.value,
+            imported = document,
+        )
+    }
+
+    private fun launchConfigurationExport() {
+        val bytes = runCatching {
+            ClientConfigurationCodec.encode(currentClientConfiguration()).toByteArray(Charsets.UTF_8)
+        }.getOrElse {
+            configurationImportError.value = getString(R.string.configuration_export_failed)
+            DiagnosticLog.append("Could not create the client configuration export: ${it.message}")
+            return
+        }
+        pendingConfigurationExportBytes = bytes
+        configurationDocumentWriter.launch("lunavane-config.json")
+    }
+
+    private fun writeConfigurationDocument(uri: Uri) {
+        val bytes = pendingConfigurationExportBytes ?: return
+        pendingConfigurationExportBytes = null
+        val written = runCatching {
+            contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
+                ?: throw IOException("The selected document could not be opened")
+        }.isSuccess
+        configurationImportError.value = getString(
+            if (written) R.string.configuration_export_complete else R.string.configuration_export_failed,
+        )
+        if (written) DiagnosticLog.append("Exported client configuration without identity or World binaries")
+    }
+
+    private fun dismissConfigurationPreview() {
+        configurationImportPreview.value = null
+        configurationImportError.value = null
+    }
+
+    // 同步提交用于确认多个偏好域写入成功，并在失败时执行回滚。
+    @SuppressLint("ApplySharedPref")
+    private fun applyConfigurationImportFromUi(
+        mode: ConfigurationApplyMode,
+        preferImportedConflicts: Boolean,
+        importTrafficRouting: Boolean,
+        importAppearance: Boolean,
+    ): Boolean {
+        val session = configurationImportPreview.value ?: return false
+        val current = currentClientConfiguration()
+        val updated = applyConfigurationImport(
+            current = current,
+            imported = session.document,
+            mode = mode,
+            preferImportedConflicts = preferImportedConflicts,
+            importTrafficRouting = importTrafficRouting,
+            importAppearance = importAppearance,
+        )
+        val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
+        val editor = preferences.edit()
+        val removedIds = current.networks.profiles.mapTo(hashSetOf(), SavedNetwork::networkId) -
+            updated.networks.profiles.mapTo(hashSetOf(), SavedNetwork::networkId)
+        try {
+            NetworkProfileStore.stage(editor, updated.networks, removedIds = removedIds)
+            TrafficRoutingStore.stage(editor, updated.trafficRouting)
+            MoonStore.stage(
+                editor,
+                updated.moonSeeds,
+                updated.importedMoonIds,
+                updated.importedMoonSources,
+            )
+            editor.putString(KEY_THEME_MODE, updated.appearance.themeMode.name)
+            editor.putBoolean(KEY_DYNAMIC_COLOR, updated.appearance.dynamicColor)
+        } catch (exception: Exception) {
+            DiagnosticLog.append("Could not stage imported configuration: ${exception.message}")
+            return false
+        }
+        if (!editor.commit()) {
+            val rollback = preferences.edit()
+            val oldRemovedIds = updated.networks.profiles.mapTo(hashSetOf(), SavedNetwork::networkId) -
+                current.networks.profiles.mapTo(hashSetOf(), SavedNetwork::networkId)
+            NetworkProfileStore.stage(rollback, current.networks, removedIds = oldRemovedIds)
+            TrafficRoutingStore.stage(rollback, current.trafficRouting)
+            MoonStore.stage(
+                rollback,
+                current.moonSeeds,
+                current.importedMoonIds,
+                current.importedMoonSources,
+            )
+            rollback.putString(KEY_THEME_MODE, current.appearance.themeMode.name)
+            rollback.putBoolean(KEY_DYNAMIC_COLOR, current.appearance.dynamicColor)
+            rollback.commit()
+            DiagnosticLog.append("Could not commit imported configuration; the previous preferences were restored")
+            return false
+        }
+        networkProfiles.value = NetworkProfileStore.read(this)
+        trafficRouting.value = updated.trafficRouting
+        appearance.value = updated.appearance
+        TunnelState.update {
+            it.copy(
+                moonSeeds = MoonStore.read(this),
+                importedMoonIds = MoonStore.readImportedWorldIds(this),
+            )
+        }
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        configurationImportPreview.value = null
+        configurationImportError.value = getString(R.string.configuration_import_complete)
+        DiagnosticLog.append("Imported client configuration using ${mode.name.lowercase()} mode")
+        if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
+        return true
     }
 
     private fun deleteMoonFileLocally(worldId: String) {

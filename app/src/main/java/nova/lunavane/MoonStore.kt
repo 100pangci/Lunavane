@@ -54,6 +54,33 @@ internal object MoonStore {
         .mapNotNull(::normalizeWorldId)
         .toSet()
 
+    fun readImportedSources(context: Context): Map<String, String> {
+        val values = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getStringSet(KEY_IMPORTED_MOON_SOURCES, emptySet()).orEmpty()
+        return readSourceMap(values)
+    }
+
+    internal fun stage(
+        editor: android.content.SharedPreferences.Editor,
+        entries: List<MoonSeed>,
+        importedWorldIds: Set<String>,
+        importedSources: Map<String, String>,
+    ) {
+        val normalizedEntries = entries.mapNotNull { entry ->
+            val worldId = normalizeWorldId(entry.worldId) ?: return@mapNotNull null
+            val seed = entry.seed.lowercase()
+            if (seed.length != 10 || seed.any { it.digitToIntOrNull(16) == null }) return@mapNotNull null
+            "$worldId:$seed"
+        }.toSet()
+        val normalizedIds = importedWorldIds.mapNotNull(::normalizeWorldId).toSet()
+        val normalizedSources = importedSources.mapNotNull { (rawId, source) ->
+            normalizeWorldId(rawId)?.let { it to sanitizeSourceName(source) }
+        }.toMap().filterKeys { it in normalizedIds }
+        editor.putStringSet(KEY_MOON_SEEDS, normalizedEntries)
+        editor.putStringSet(KEY_IMPORTED_MOON_IDS, normalizedIds)
+        editor.putStringSet(KEY_IMPORTED_MOON_SOURCES, encodeSourceMap(normalizedSources))
+    }
+
     fun addImportedWorld(context: Context, worldId: String, sourceName: String? = null): Boolean {
         val normalized = normalizeWorldId(worldId) ?: return false
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

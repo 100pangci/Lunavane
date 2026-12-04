@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.IpPrefix as PlatformIpPrefix
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
@@ -23,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import nova.lunavane.DiagnosticLog
 import nova.lunavane.MainActivity
 import nova.lunavane.NetworkProfileStore
+import nova.lunavane.TrafficRoutingStore
 import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.MoonOperation
 import nova.lunavane.MoonOperationOutcome
@@ -219,6 +221,8 @@ class ZeroTierVpnService : VpnService() {
 
     private fun startOrSyncNetworks(intent: Intent, startId: Int) {
         val profile = NetworkProfileStore.read(this)
+        val traffic = TrafficRoutingStore.load(this)
+        traffic.error?.let(DiagnosticLog::append)
         val desired = profile.enabledNetworkIds.map { it.toULong(16).toLong() }.toSet()
         val requestId = intent.getLongExtra(EXTRA_CONNECT_REQUEST_ID, 0L)
         if (TunnelState.state.value.tunnelActive && !stopping.get()) {
@@ -234,7 +238,11 @@ class ZeroTierVpnService : VpnService() {
         startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
         synchronized(lifecycleLock) {
             sessionGeneration.incrementAndGet()
-            targets = NetworkTargets(desired, profile.routeRules)
+            targets = NetworkTargets(
+                ids = desired,
+                routeRules = profile.routeRules,
+                trafficRouting = traffic.config,
+            )
             stopping.set(false)
             publish("Starting", "Initializing ZeroTier node for ${desired.size} target network(s)") {
                 it.copy(
@@ -250,6 +258,8 @@ class ZeroTierVpnService : VpnService() {
 
     private fun syncNetworks(intent: Intent, startId: Int) {
         val profile = NetworkProfileStore.read(this)
+        val traffic = TrafficRoutingStore.load(this)
+        traffic.error?.let(DiagnosticLog::append)
         val requested = profile.enabledNetworkIds.map { it.toULong(16).toLong() }.toSet()
         val requestId = intent.getLongExtra(EXTRA_SYNC_REQUEST_ID, 0L)
         val retryId = intent.getStringExtra(EXTRA_NETWORK_ID)?.toULongOrNull(16)?.toLong()
@@ -259,7 +269,12 @@ class ZeroTierVpnService : VpnService() {
                 stopSelf(startId)
                 return
             }
-            targets = NetworkTargets(requested, profile.routeRules, maxOf(targets.syncRequestId, requestId))
+            targets = NetworkTargets(
+                ids = requested,
+                routeRules = profile.routeRules,
+                syncRequestId = maxOf(targets.syncRequestId, requestId),
+                trafficRouting = traffic.config,
+            )
             routingRevision++
             TunnelState.update { it.copy(targetNetworkIds = targets.textIds) }
             sessionGeneration.get()
@@ -1792,7 +1807,31 @@ class ZeroTierVpnService : VpnService() {
                 }.toMap(),
             )
         }
-        val plan = MultiNetworkRouting.build(inputs.ports.values.map { it.config }, inputs.desired.routeRules)
+        val packageSnapshot = runCatching {
+            packageManager.getInstalledApplications(0).mapTo(linkedSetOf()) { it.packageName }
+        }.getOrNull()
+        val applicationRouting = resolveApplicationRouting(
+            inputs.desired.trafficRouting.application,
+            packageSnapshot,
+            packageName,
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = inputs.ports.values.map { it.config },
+            rules = inputs.desired.routeRules,
+            traffic = inputs.desired.trafficRouting,
+            physicalLanPrefixes = currentPhysicalLanPrefixes(),
+            supportsRouteExclusion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+            applicationRouting = applicationRouting,
+        )
+        applicationRouting.fallback?.let { fallback ->
+            val key = "application-routing:${inputs.desired.trafficRouting.application.mode}:$fallback"
+            if (packetDiagnosticKeys.add(key)) {
+                DiagnosticLog.append(
+                    "Application routing used a fail-closed fallback ($fallback); " +
+                        "${applicationRouting.invalidApplications.size} selected package(s) are unavailable",
+                )
+            }
+        }
         synchronized(lifecycleLock) {
             if (!isCurrentCore(session, handle) || routingRevision != inputs.revision) return
         }
@@ -1814,7 +1853,9 @@ class ZeroTierVpnService : VpnService() {
             }
         } catch (exception: Exception) {
             applyError = exception.message ?: "Android rejected the merged TUN configuration"
-            old?.takeIf { it.link.alive }?.let { AppliedTun(it.link, it.plan, it.ports, plan) }
+            old?.takeIf {
+                it.link.alive && it.plan.tun.applicationRouting == plan.tun.applicationRouting
+            }?.let { AppliedTun(it.link, it.plan, it.ports, plan) }
         }
         synchronized(tunOutputLock) {
             synchronized(lifecycleLock) {
@@ -1856,6 +1897,41 @@ class ZeroTierVpnService : VpnService() {
         }
     }
 
+    private fun currentPhysicalLanPrefixes(): List<IpPrefix> = runCatching {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val localRanges = listOf(
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "fc00::/7",
+            "fe80::/10",
+        ).mapNotNull { IpPrefix.parse(it) }
+        connectivity.allNetworks.asSequence()
+            .filter { network ->
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filter false
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+            .flatMap { network ->
+                connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().asSequence()
+            }
+            .mapNotNull { linkAddress ->
+                val host = linkAddress.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                val address = IpAddress.parse(host) ?: return@mapNotNull null
+                val prefix = IpPrefix.of(address, linkAddress.prefixLength) ?: return@mapNotNull null
+                prefix.takeIf { candidate ->
+                    localRanges.any { range ->
+                        range.version == candidate.version && range.contains(candidate.address) &&
+                            candidate.prefixLength >= range.prefixLength
+                    }
+                }
+            }
+            .distinct()
+            .toList()
+    }.getOrDefault(emptyList())
+
     private fun establishTun(spec: TunSpecification): ParcelFileDescriptor {
         val builder = Builder()
             .setSession("Lunavane")
@@ -1863,10 +1939,31 @@ class ZeroTierVpnService : VpnService() {
             .setUnderlyingNetworks(socketNetwork?.let { arrayOf(it) } ?: emptyArray())
             .setBlocking(false)
         spec.addresses.forEach { builder.addAddress(InetAddress.getByAddress(it.address.toByteArray()), it.prefixLength) }
-        spec.routes.forEach { builder.addRoute(InetAddress.getByAddress(it.address.toByteArray()), it.prefixLength) }
-        spec.dnsServers.forEach { builder.addDnsServer(InetAddress.getByAddress(it.toByteArray())) }
+        spec.installedRoutes.forEach { builder.addRoute(InetAddress.getByAddress(it.address.toByteArray()), it.prefixLength) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            spec.excludeRoutes.forEach { prefix ->
+                builder.excludeRoute(
+                    PlatformIpPrefix(InetAddress.getByAddress(prefix.address.toByteArray()), prefix.prefixLength),
+                )
+            }
+        }
+        if (spec.dnsTransport != CustomDnsTransport.SYSTEM_NETWORK) {
+            spec.dnsServers.forEach { builder.addDnsServer(InetAddress.getByAddress(it.toByteArray())) }
+        }
         if (spec.dnsDomain.isNotBlank()) builder.addSearchDomain(spec.dnsDomain)
-        builder.addDisallowedApplication(packageName)
+        when (spec.applicationRouting?.effectiveMode ?: ApplicationRoutingMode.ALL) {
+            ApplicationRoutingMode.ALL -> builder.addDisallowedApplication(packageName)
+            ApplicationRoutingMode.ALLOWLIST -> {
+                spec.applicationRouting?.allowedPackages.orEmpty().sorted().forEach(builder::addAllowedApplication)
+            }
+            ApplicationRoutingMode.DENYLIST -> {
+                builder.addDisallowedApplication(packageName)
+                spec.applicationRouting?.disallowedPackages.orEmpty()
+                    .filterNot { it == packageName }
+                    .sorted()
+                    .forEach(builder::addDisallowedApplication)
+            }
+        }
         return builder.establish() ?: error("Android did not establish the VPN interface")
     }
 
@@ -1941,6 +2038,11 @@ class ZeroTierVpnService : VpnService() {
                 dnsServers = actual?.tun?.dnsServers.orEmpty().map { address -> address.toString() },
                 dnsDomain = actual?.tun?.dnsDomain.orEmpty(),
                 tunMtu = actual?.tun?.mtu,
+                applicationRouting = actual?.tun?.applicationRouting,
+                installedTunRoutes = actual?.tun?.installedRoutes.orEmpty().map { it.toString() },
+                excludedTunRoutes = actual?.tun?.excludedPrefixes.orEmpty().map(IpPrefix::toString),
+                dnsPolicyMode = actual?.tun?.dnsMode?.name ?: "AUTOMATIC",
+                dnsTransport = actual?.tun?.dnsTransport?.name,
             )
         }
         if (previous.routeConflicts != plan.conflicts) {
