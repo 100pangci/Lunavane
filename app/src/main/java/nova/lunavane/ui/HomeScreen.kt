@@ -43,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import nova.lunavane.BootStartupNotice
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
@@ -57,6 +58,8 @@ import nova.lunavane.ui.components.StatusTone
 @Composable
 internal fun HomeScreen(
     state: TunnelUiState,
+    bootNotice: BootStartupNotice?,
+    onDismissBootNotice: () -> Unit,
     profiles: List<SavedNetwork>,
     enabledNetworkIds: Set<String>,
     actionPending: Boolean,
@@ -199,6 +202,25 @@ internal fun HomeScreen(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         onAction = onOpenNetworks,
+                    )
+                }
+
+                if (bootNotice != null) {
+                    val noticeText = when (bootNotice) {
+                        BootStartupNotice.READY -> stringResource(R.string.boot_notice_ready_body)
+                        BootStartupNotice.AUTHORIZATION_REQUIRED ->
+                            stringResource(R.string.boot_notice_authorization_body)
+                        BootStartupNotice.NO_ENABLED_NETWORKS ->
+                            stringResource(R.string.boot_notice_no_networks_body)
+                        BootStartupNotice.START_FAILED ->
+                            stringResource(R.string.boot_notice_start_failed_body)
+                    }
+                    HintCard(
+                        text = noticeText,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        actionLabel = stringResource(R.string.action_dismiss),
+                        onAction = onDismissBootNotice,
                     )
                 }
 

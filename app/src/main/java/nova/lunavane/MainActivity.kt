@@ -3,9 +3,11 @@ package nova.lunavane
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import nova.lunavane.core.NativeCore
 import nova.lunavane.ui.AppearanceSettings
 import nova.lunavane.ui.LunavaneApp
 import nova.lunavane.ui.NovaTheme
@@ -30,6 +33,8 @@ import nova.lunavane.vpn.stopRequestCompleted
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +42,7 @@ class MainActivity : ComponentActivity() {
         const val PREFERENCES = "nova"
         const val KEY_THEME_MODE = "appearanceMode"
         const val KEY_DYNAMIC_COLOR = "dynamicColor"
+        const val KEY_WORLD_DOCUMENT_KIND = "worldDocumentKind"
         const val ACTION_TIMEOUT_MILLIS = 10_000L
         val operationIds = AtomicLong()
     }
@@ -45,6 +51,11 @@ class MainActivity : ComponentActivity() {
         CONNECT,
         SYNC,
         DISCONNECT,
+    }
+
+    private enum class WorldDocumentKind {
+        PLANET,
+        MOON,
     }
 
     private data class PendingAction(
@@ -60,15 +71,42 @@ class MainActivity : ComponentActivity() {
     private val permissionPending = MutableStateFlow(false)
     private val permissionDenied = MutableStateFlow(false)
     private val appearance = MutableStateFlow(AppearanceSettings())
+    private val bootSettings = MutableStateFlow(BootStartupSettings())
+    private val bootNotice = MutableStateFlow<BootStartupNotice?>(null)
+    private val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private val markedUsedNetworkIds = mutableSetOf<String>()
     private var routeRuleSyncPending = false
+    private var pendingWorldDocumentKind = WorldDocumentKind.PLANET
+    private var pendingExportBytes: ByteArray? = null
+
+    private val worldDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importWorldDocument(uri, pendingWorldDocumentKind)
+    }
+    private val worldDocumentWriter = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) writeWorldDocument(uri)
+        else pendingExportBytes = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingWorldDocumentKind = savedInstanceState
+            ?.getString(KEY_WORLD_DOCUMENT_KIND)
+            ?.let { runCatching { WorldDocumentKind.valueOf(it) }.getOrNull() }
+            ?: WorldDocumentKind.PLANET
         networkProfiles.value = NetworkProfileStore.read(this)
         appearance.value = readAppearance()
+        bootSettings.value = BootStartupStore.read(this)
+        bootNotice.value = BootStartupStore.pendingNotice(this)
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
         enableEdgeToEdge()
-        TunnelState.update { it.copy(moonSeeds = MoonStore.read(this)) }
+        TunnelState.update {
+            it.copy(
+                moonSeeds = MoonStore.read(this),
+                importedMoonIds = MoonStore.readImportedWorldIds(this),
+            )
+        }
         setContent {
             val appearanceState by appearance.collectAsState()
             NovaTheme(
@@ -85,6 +123,15 @@ class MainActivity : ComponentActivity() {
                     val pending by pendingAction.collectAsState()
                     val awaitingPermission by permissionPending.collectAsState()
                     val wasPermissionDenied by permissionDenied.collectAsState()
+                    val bootSettingsState by bootSettings.collectAsState()
+                    val bootNoticeState by bootNotice.collectAsState()
+                    val infrastructureState by infrastructure.collectAsState()
+
+                    LaunchedEffect(state.infrastructureMessage, state.importedMoonIds) {
+                        if (state.infrastructureMessage.isNotBlank()) {
+                            infrastructure.value = WorldInfrastructureStore.snapshot(this@MainActivity)
+                        }
+                    }
 
                     LaunchedEffect(
                         state.tunnelActive,
@@ -183,8 +230,24 @@ class MainActivity : ComponentActivity() {
                         dynamicColor = appearanceState.dynamicColor,
                         dynamicColorSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                         appVersion = BuildConfig.VERSION_NAME,
+                        bootSettings = bootSettingsState,
+                        bootNotice = bootNoticeState,
+                        infrastructure = infrastructureState,
+                        infrastructureMessage = state.infrastructureMessage,
                         onThemeModeChange = ::setThemeMode,
                         onDynamicColorChange = ::setDynamicColor,
+                        onSetStartOnBoot = ::setStartOnBoot,
+                        onSetAutoConnectOnBoot = ::setAutoConnectOnBoot,
+                        onDismissBootNotice = ::dismissBootNotice,
+                        onImportPlanet = ::launchPlanetImport,
+                        onExportPlanet = ::exportPlanet,
+                        onUseOfficialPlanet = ::useOfficialPlanet,
+                        onUseCustomPlanet = ::useCustomPlanet,
+                        onDeleteCustomPlanet = ::deleteCustomPlanet,
+                        onImportMoon = ::launchMoonImport,
+                        onExportMoon = ::exportMoon,
+                        onDeleteMoonFile = ::deleteMoonFileLocally,
+                        onDeorbitManagedMoon = ::deorbitManagedMoon,
                         onConnect = ::connectAll,
                         onDisconnect = ::disconnectAll,
                         onSetNetworkEnabled = ::setNetworkEnabled,
@@ -202,6 +265,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(KEY_WORLD_DOCUMENT_KIND, pendingWorldDocumentKind.name)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        bootSettings.value = BootStartupStore.read(this)
+        bootNotice.value = BootStartupStore.pendingNotice(this)
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
     }
 
     private fun beginAction(
@@ -251,6 +326,8 @@ class MainActivity : ComponentActivity() {
      */
     private fun connectAll() {
         val action = beginAction(PendingKind.CONNECT) ?: return
+        BootStartupStore.clearManualDisconnect(this)
+        bootNotice.value = BootStartupStore.pendingNotice(this)
         val profiles = NetworkProfileStore.read(this)
         if (profiles.profiles.isEmpty() || profiles.enabledNetworkIds.isEmpty()) {
             DiagnosticLog.append("No enabled network is available to connect")
@@ -279,6 +356,10 @@ class MainActivity : ComponentActivity() {
             kind = if (enabled && !inSession) PendingKind.CONNECT else PendingKind.SYNC,
             networkId = normalized,
         ) ?: return
+        if (enabled) {
+            BootStartupStore.clearManualDisconnect(this)
+            bootNotice.value = BootStartupStore.pendingNotice(this)
+        }
         val updated = NetworkProfileStore.setEnabled(this, normalized, enabled) ?: run {
             DiagnosticLog.append("Could not update network $normalized")
             finishAction(action)
@@ -311,6 +392,8 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnectAll() {
         val action = beginAction(PendingKind.DISCONNECT) ?: return
+        BootStartupStore.recordManualDisconnect(this, BootStartupStore.currentBootId(this))
+        bootNotice.value = null
         permissionDenied.value = false
         TunnelState.clearError()
         val started = runCatching {
@@ -610,6 +693,234 @@ class MainActivity : ComponentActivity() {
             )
         }
         DiagnosticLog.append("Moon: $message")
+    }
+
+    private fun setStartOnBoot(enabled: Boolean) {
+        if (BootStartupStore.setStartOnBoot(this, enabled)) {
+            bootSettings.value = BootStartupStore.read(this)
+            bootNotice.value = BootStartupStore.pendingNotice(this)
+        }
+    }
+
+    private fun setAutoConnectOnBoot(enabled: Boolean) {
+        if (BootStartupStore.setAutoConnectOnBoot(this, enabled)) {
+            bootSettings.value = BootStartupStore.read(this)
+            bootNotice.value = BootStartupStore.pendingNotice(this)
+        }
+    }
+
+    private fun dismissBootNotice() {
+        BootStartupStore.saveNotice(this, null)
+        bootNotice.value = null
+    }
+
+    private fun launchPlanetImport() {
+        pendingWorldDocumentKind = WorldDocumentKind.PLANET
+        worldDocumentPicker.launch(arrayOf("application/octet-stream", "*/*"))
+    }
+
+    private fun launchMoonImport() {
+        pendingWorldDocumentKind = WorldDocumentKind.MOON
+        worldDocumentPicker.launch(arrayOf("application/octet-stream", "*/*"))
+    }
+
+    private fun importWorldDocument(uri: Uri, kind: WorldDocumentKind) {
+        val bytes = try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val limit = NativeCore.maxWorldBytes().coerceAtLeast(1)
+                val output = ByteArrayOutputStream(minOf(limit, 4096))
+                val buffer = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > limit) throw IOException("World file exceeds the Core limit")
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            } ?: throw IOException("The selected document could not be opened")
+        } catch (_: Exception) {
+            showInfrastructureMessage(R.string.infrastructure_import_read_failed)
+            return
+        }
+        val sourceName = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        when (kind) {
+            WorldDocumentKind.PLANET -> when (
+                val result = WorldInfrastructureStore.importPlanet(this, bytes, sourceName)
+            ) {
+                is WorldImportResult.Failure -> showWorldImportFailure(result.reason)
+                is WorldImportResult.Success -> {
+                    infrastructure.value = WorldInfrastructureStore.snapshot(this)
+                    showInfrastructureMessage(R.string.infrastructure_planet_imported)
+                    restartInfrastructureSessionIfActive()
+                }
+            }
+            WorldDocumentKind.MOON -> {
+                val info = WorldInfrastructureStore.inspect(bytes)
+                if (info == null || info.type != WorldType.MOON) {
+                    showInfrastructureMessage(R.string.infrastructure_world_invalid)
+                    return
+                }
+                if (TunnelState.state.value.tunnelActive) {
+                    runCatching {
+                        startService(
+                            Intent(this, ZeroTierVpnService::class.java)
+                                .setAction(ZeroTierVpnService.ACTION_IMPORT_MOON)
+                                .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, info.worldId)
+                                .putExtra(ZeroTierVpnService.EXTRA_WORLD_BYTES, bytes)
+                                .putExtra(ZeroTierVpnService.EXTRA_WORLD_SOURCE, sourceName),
+                        )
+                        showInfrastructureMessage(R.string.infrastructure_moon_import_submitted)
+                    }.onFailure {
+                        showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
+                    }
+                } else {
+                    when (val result = WorldInfrastructureStore.importMoonOffline(this, bytes, sourceName)) {
+                        is WorldImportResult.Failure -> showWorldImportFailure(result.reason)
+                        is WorldImportResult.Success -> {
+                            TunnelState.update {
+                                it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this))
+                            }
+                            showInfrastructureMessage(R.string.infrastructure_moon_imported_offline)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showWorldImportFailure(reason: WorldImportFailure) {
+        val message = when (reason) {
+            WorldImportFailure.TOO_LARGE -> R.string.infrastructure_world_too_large
+            WorldImportFailure.INVALID_WORLD -> R.string.infrastructure_world_invalid
+            WorldImportFailure.WRONG_TYPE -> R.string.infrastructure_world_wrong_type
+            WorldImportFailure.INVALID_UPDATE_SIGNATURE -> R.string.infrastructure_world_update_rejected
+            WorldImportFailure.STORAGE_ERROR -> R.string.infrastructure_storage_failed
+        }
+        showInfrastructureMessage(message)
+    }
+
+    private fun showInfrastructureMessage(messageRes: Int, vararg arguments: Any) {
+        TunnelState.update { it.copy(infrastructureMessage = getString(messageRes, *arguments)) }
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
+    }
+
+    private fun restartInfrastructureSessionIfActive() {
+        if (!TunnelState.state.value.tunnelActive) return
+        runCatching {
+            startService(
+                Intent(this, ZeroTierVpnService::class.java)
+                    .setAction(ZeroTierVpnService.ACTION_RESTART_INFRASTRUCTURE),
+            )
+        }.onFailure {
+            showInfrastructureMessage(R.string.infrastructure_restart_failed)
+        }
+    }
+
+    private fun useOfficialPlanet() {
+        if (!WorldInfrastructureStore.useOfficialPlanet(this)) {
+            showInfrastructureMessage(R.string.infrastructure_storage_failed)
+            return
+        }
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        showInfrastructureMessage(R.string.infrastructure_planet_official_selected)
+        restartInfrastructureSessionIfActive()
+    }
+
+    private fun useCustomPlanet() {
+        if (!WorldInfrastructureStore.useCustomPlanet(this)) {
+            showInfrastructureMessage(R.string.infrastructure_planet_custom_unavailable)
+            return
+        }
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        showInfrastructureMessage(R.string.infrastructure_planet_custom_selected)
+        restartInfrastructureSessionIfActive()
+    }
+
+    private fun deleteCustomPlanet() {
+        val customPlanetWasSelected = WorldInfrastructureStore.customPlanetSelected(this)
+        if (!WorldInfrastructureStore.deleteCustomPlanet(this)) {
+            showInfrastructureMessage(R.string.infrastructure_planet_delete_failed)
+            if (customPlanetWasSelected && !WorldInfrastructureStore.customPlanetSelected(this)) {
+                restartInfrastructureSessionIfActive()
+            }
+            return
+        }
+        infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        showInfrastructureMessage(R.string.infrastructure_planet_deleted)
+        restartInfrastructureSessionIfActive()
+    }
+
+    private fun exportPlanet() {
+        val bytes = WorldInfrastructureStore.readPlanetBytes(this)
+        if (bytes == null) {
+            showInfrastructureMessage(R.string.infrastructure_export_unavailable)
+            return
+        }
+        val id = WorldInfrastructureStore.inspect(bytes)?.worldId ?: "planet"
+        launchWorldExport(bytes, "planet-$id.world")
+    }
+
+    private fun exportMoon(worldId: String) {
+        val normalized = normalizeWorldId(worldId) ?: return
+        val bytes = WorldInfrastructureStore.readMoonBytes(this, normalized)
+        if (bytes == null) {
+            showInfrastructureMessage(R.string.infrastructure_export_unavailable)
+            return
+        }
+        launchWorldExport(bytes, "moon-$normalized.moon")
+    }
+
+    private fun launchWorldExport(bytes: ByteArray, filename: String) {
+        pendingExportBytes = bytes
+        worldDocumentWriter.launch(filename)
+    }
+
+    private fun writeWorldDocument(uri: Uri) {
+        val bytes = pendingExportBytes ?: return
+        pendingExportBytes = null
+        val written = runCatching {
+            contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
+                ?: throw IOException("The selected document could not be opened")
+        }.isSuccess
+        showInfrastructureMessage(
+            if (written) R.string.infrastructure_export_complete
+            else R.string.infrastructure_export_failed,
+        )
+    }
+
+    private fun deleteMoonFileLocally(worldId: String) {
+        val normalized = normalizeWorldId(worldId) ?: return
+        if (TunnelState.state.value.tunnelActive) {
+            runCatching {
+                startService(
+                    Intent(this, ZeroTierVpnService::class.java)
+                        .setAction(ZeroTierVpnService.ACTION_REMOVE_MOON_FILE)
+                        .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, normalized),
+                )
+            }.onFailure {
+                showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
+            }
+            return
+        }
+        if (WorldInfrastructureStore.removeMoonFileOffline(this, normalized)) {
+            TunnelState.update {
+                it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this))
+            }
+            infrastructure.value = WorldInfrastructureStore.snapshot(this)
+            showInfrastructureMessage(R.string.infrastructure_moon_local_file_removed, normalized)
+        } else {
+            showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
+        }
+    }
+
+    private fun deorbitManagedMoon(worldId: String) {
+        requestDeorbit(worldId)
     }
 
     private fun readAppearance(): AppearanceSettings {

@@ -5,8 +5,14 @@ internal object NativeCore {
         System.loadLibrary("zerotiernova")
     }
 
-    external fun create(callbacks: NativeCallbacks, stateDirectory: String): Long
+    external fun create(callbacks: NativeCallbacks, stateDirectory: String, customPlanet: Boolean): Long
     external fun destroy(handle: Long)
+    external fun importMoon(handle: Long, moonWorldId: String, bytes: ByteArray): Int
+    external fun removeMoonFileLocally(handle: Long, moonWorldId: String): Int
+    external fun inspectWorld(bytes: ByteArray): Array<String>?
+    external fun isWorldUpdateValid(current: ByteArray, candidate: ByteArray): Boolean
+    external fun maxWorldBytes(): Int
+    external fun isCustomPlanetValid(stateDirectory: String): Boolean
     external fun join(handle: Long, networkId: String): Int
     external fun leave(handle: Long, networkId: String): Int
     external fun orbit(handle: Long, moonWorldId: String, moonSeed: String): Int

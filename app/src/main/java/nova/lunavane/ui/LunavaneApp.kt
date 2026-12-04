@@ -39,7 +39,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import nova.lunavane.BootStartupNotice
+import nova.lunavane.BootStartupSettings
 import nova.lunavane.DiagnosticEntry
+import nova.lunavane.InfrastructureSnapshot
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
@@ -66,8 +69,24 @@ internal fun LunavaneApp(
     dynamicColor: Boolean,
     dynamicColorSupported: Boolean,
     appVersion: String,
+    bootSettings: BootStartupSettings,
+    bootNotice: BootStartupNotice?,
+    infrastructure: InfrastructureSnapshot,
+    infrastructureMessage: String,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    onSetStartOnBoot: (Boolean) -> Unit,
+    onSetAutoConnectOnBoot: (Boolean) -> Unit,
+    onDismissBootNotice: () -> Unit,
+    onImportPlanet: () -> Unit,
+    onExportPlanet: () -> Unit,
+    onUseOfficialPlanet: () -> Unit,
+    onUseCustomPlanet: () -> Unit,
+    onDeleteCustomPlanet: () -> Unit,
+    onImportMoon: () -> Unit,
+    onExportMoon: (String) -> Unit,
+    onDeleteMoonFile: (String) -> Unit,
+    onDeorbitManagedMoon: (String) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onSetNetworkEnabled: (String, Boolean) -> Unit,
@@ -160,6 +179,8 @@ internal fun LunavaneApp(
                     is ShellDestination.Tab -> when (shown.tab) {
                         AppTab.HOME -> HomeScreen(
                             state = state,
+                            bootNotice = bootNotice,
+                            onDismissBootNotice = onDismissBootNotice,
                             profiles = profiles,
                             enabledNetworkIds = enabledNetworkIds,
                             actionPending = actionPending,
@@ -206,8 +227,25 @@ internal fun LunavaneApp(
                         dynamicColor = dynamicColor,
                         dynamicColorSupported = dynamicColorSupported,
                         appVersion = appVersion,
+                        bootSettings = bootSettings,
+                        bootNotice = bootNotice,
+                        infrastructure = infrastructure,
+                        infrastructureMessage = infrastructureMessage,
+                        tunnelState = state,
                         onThemeModeChange = onThemeModeChange,
                         onDynamicColorChange = onDynamicColorChange,
+                        onSetStartOnBoot = onSetStartOnBoot,
+                        onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
+                        onDismissBootNotice = onDismissBootNotice,
+                        onImportPlanet = onImportPlanet,
+                        onExportPlanet = onExportPlanet,
+                        onUseOfficialPlanet = onUseOfficialPlanet,
+                        onUseCustomPlanet = onUseCustomPlanet,
+                        onDeleteCustomPlanet = onDeleteCustomPlanet,
+                        onImportMoon = onImportMoon,
+                        onExportMoon = onExportMoon,
+                        onDeleteMoonFile = onDeleteMoonFile,
+                        onDeorbitMoon = onDeorbitManagedMoon,
                         onOpenPage = { settingsPage = it },
                     )
                 }
@@ -251,6 +289,7 @@ private fun ShellTopBar(
                 SettingsPage.ROOT -> stringResource(R.string.settings_title)
                 SettingsPage.ABOUT -> stringResource(R.string.about_title)
                 SettingsPage.LICENSES -> stringResource(R.string.licenses_title)
+                SettingsPage.INFRASTRUCTURE -> stringResource(R.string.infrastructure_settings_title)
             }
         }
     }

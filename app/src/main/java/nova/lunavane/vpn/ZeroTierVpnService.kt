@@ -29,6 +29,9 @@ import nova.lunavane.MoonOperationOutcome
 import nova.lunavane.MoonOperationType
 import nova.lunavane.MoonSeed
 import nova.lunavane.MoonStore
+import nova.lunavane.WorldInfrastructureStore
+import nova.lunavane.WorldType
+import nova.lunavane.normalizeWorldId
 import nova.lunavane.NodeState
 import nova.lunavane.R
 import nova.lunavane.TunnelState
@@ -63,10 +66,16 @@ class ZeroTierVpnService : VpnService() {
         const val ACTION_DISCONNECT = "nova.lunavane.DISCONNECT"
         const val ACTION_ORBIT = "nova.lunavane.ORBIT"
         const val ACTION_DEORBIT = "nova.lunavane.DEORBIT"
+        const val ACTION_IMPORT_MOON = "nova.lunavane.IMPORT_MOON"
+        const val ACTION_REMOVE_MOON_FILE = "nova.lunavane.REMOVE_MOON_FILE"
+        const val ACTION_RESTART_INFRASTRUCTURE = "nova.lunavane.RESTART_INFRASTRUCTURE"
+        const val EXTRA_WORLD_BYTES = "world_bytes"
+        const val EXTRA_WORLD_SOURCE = "world_source"
         const val EXTRA_NETWORK_ID = "network_id"
         const val EXTRA_CONNECT_REQUEST_ID = "connect_request_id"
         const val EXTRA_SYNC_REQUEST_ID = "network_sync_request_id"
         const val EXTRA_STOP_REQUEST_ID = "stop_request_id"
+        const val EXTRA_BOOT_AUTOCONNECT = "boot_autoconnect"
         const val EXTRA_MOON_WORLD_ID = "moon_world_id"
         const val EXTRA_MOON_SEED = "moon_seed"
         private const val CHANNEL_ID = "zerotier_tunnel"
@@ -191,6 +200,17 @@ class ZeroTierVpnService : VpnService() {
                 startId,
             )
             ACTION_DEORBIT -> requestDeorbit(intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(), startId)
+            ACTION_IMPORT_MOON -> requestMoonImport(
+                intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(),
+                intent.getByteArrayExtra(EXTRA_WORLD_BYTES),
+                intent.getStringExtra(EXTRA_WORLD_SOURCE),
+                startId,
+            )
+            ACTION_REMOVE_MOON_FILE -> removeMoonFileLocally(
+                intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(),
+                startId,
+            )
+            ACTION_RESTART_INFRASTRUCTURE -> restartForInfrastructureChange(startId)
             ACTION_CONNECT -> startOrSyncNetworks(intent, startId)
             ACTION_SYNC_NETWORKS -> syncNetworks(intent, startId)
         }
@@ -255,7 +275,28 @@ class ZeroTierVpnService : VpnService() {
         executeCoreTask {
             try {
                 val callbacks = SessionCallbacks(session)
-                val handle = NativeCore.create(callbacks, filesDir.resolve("zerotier").absolutePath)
+                val stateDirectory = filesDir.resolve("zerotier").absolutePath
+                var customPlanet = WorldInfrastructureStore.customPlanetSelected(this)
+                if (customPlanet && !NativeCore.isCustomPlanetValid(stateDirectory)) {
+                    if (!WorldInfrastructureStore.useOfficialPlanet(this)) {
+                        error("Invalid custom Planet could not be replaced by the official Planet preference")
+                    }
+                    customPlanet = false
+                    TunnelState.update {
+                        it.copy(infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback))
+                    }
+                }
+                var handle = NativeCore.create(callbacks, stateDirectory, customPlanet)
+                if (handle == 0L && customPlanet) {
+                    if (!WorldInfrastructureStore.useOfficialPlanet(this)) {
+                        error("Custom Planet failed and the official Planet fallback could not be saved")
+                    }
+                    customPlanet = false
+                    TunnelState.update {
+                        it.copy(infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback))
+                    }
+                    handle = NativeCore.create(callbacks, stateDirectory, false)
+                }
                 if (handle == 0L) error("ZeroTier core initialization failed")
                 callbacks.attachHandle(handle)
                 val installed = synchronized(lifecycleLock) {
@@ -320,18 +361,35 @@ class ZeroTierVpnService : VpnService() {
     private fun restoreMoonSeeds(handle: Long, session: Long) {
         if (!isCurrentSession(session)) return
         val entries = MoonStore.read(this)
-        updateStateForCore(session, handle) { it.copy(moonSeeds = entries, moonMessage = "") }
-        if (entries.isEmpty()) return
+        val importedIds = MoonStore.readImportedWorldIds(this)
+        val localMoonIds = WorldInfrastructureStore.snapshot(this).moonFiles
+            .filter { it.filePresent && it.info?.type == nova.lunavane.WorldType.MOON }
+            .map { it.worldId }
+            .toSet()
+        val moonFileIds = (importedIds + localMoonIds).toSortedSet()
+        updateStateForCore(session, handle) {
+            it.copy(moonSeeds = entries, importedMoonIds = importedIds, moonMessage = "")
+        }
+        if (entries.isEmpty() && moonFileIds.isEmpty()) return
         var failed = 0
+        var succeeded = 0
+        for (worldId in moonFileIds) {
+            if (!isCurrentSession(session)) return
+            val bytes = WorldInfrastructureStore.readMoonBytes(this, worldId)
+            if (bytes == null || NativeCore.orbit(handle, worldId, "0000000000") != 0) failed++
+            else succeeded++
+        }
         for (entry in entries) {
             if (!isCurrentSession(session)) return
             if (NativeCore.orbit(handle, entry.worldId, entry.seed) != 0) failed++
+            else succeeded++
         }
         if (!isCurrentSession(session)) return
+        val total = entries.size + moonFileIds.size
         val message = if (failed == 0) {
-            "Restored ${entries.size} saved Moon orbit request(s); Moon definition status is pending confirmation."
+            "Restored $total saved Moon item(s); definition status is pending confirmation."
         } else {
-            "Restored ${entries.size - failed} Moon request(s); $failed could not be submitted. Moon definition status is pending confirmation."
+            "Restored $succeeded of $total saved Moon item(s); $failed could not be submitted or loaded."
         }
         publishMoonStatusForCore(
             session,
@@ -340,11 +398,140 @@ class ZeroTierVpnService : VpnService() {
             MoonOperation(
                 type = MoonOperationType.RESTORE,
                 outcome = if (failed == 0) MoonOperationOutcome.ACCEPTED else MoonOperationOutcome.PARTIAL,
-                succeeded = entries.size - failed,
+                succeeded = succeeded,
                 failed = failed,
             ),
             entries,
         )
+    }
+
+    private fun restartForInfrastructureChange(startId: Int) {
+        if (!TunnelState.state.value.tunnelActive || stopping.get()) {
+            stopSelf(startId)
+            return
+        }
+        val session = sessionGeneration.get()
+        synchronized(this) {
+            if (!isCurrentSession(session)) return
+            stopTunnel(keepForeground = true, expectedSession = session)
+            runCatching { setUnderlyingNetworks(emptyArray()) }
+            synchronized(lifecycleLock) { stopping.set(false) }
+            publish("Reconnecting", "Restarting ZeroTier with the selected infrastructure") {
+                it.copy(
+                    tunnelActive = true,
+                    nodeReady = false,
+                    nodeState = NodeState.STARTING,
+                    targetNetworkIds = targets.textIds,
+                    rebuildingUnderlay = true,
+                    underlayTransport = null,
+                )
+            }
+            startTunnel()
+        }
+    }
+
+    private fun requestMoonImport(
+        moonWorldId: String,
+        bytes: ByteArray?,
+        sourceName: String?,
+        startId: Int,
+    ) {
+        val id = normalizeWorldId(moonWorldId) ?: return
+        val data = bytes ?: return
+        val info = WorldInfrastructureStore.inspect(data)
+        if (info == null || info.type != WorldType.MOON || info.worldId != id) {
+            TunnelState.update { it.copy(infrastructureMessage = getString(R.string.infrastructure_moon_import_failed)) }
+            return
+        }
+        val importAction = {
+            val session = sessionGeneration.get()
+            val handle = coreHandle.get()
+            if (isCurrentCore(session, handle)) {
+                val result = NativeCore.importMoon(handle, id, data)
+                if (result == 0 && MoonStore.addImportedWorld(this, id, sourceName)) {
+                    TunnelState.update {
+                        it.copy(
+                            importedMoonIds = MoonStore.readImportedWorldIds(this),
+                            infrastructureMessage = getString(R.string.infrastructure_moon_imported, id),
+                        )
+                    }
+                } else {
+                    val message = when {
+                        result == -1000 -> getString(R.string.infrastructure_moon_signature_rejected)
+                        result == 0 -> getString(R.string.infrastructure_storage_failed)
+                        else -> getString(R.string.infrastructure_moon_import_failed)
+                    }
+                    TunnelState.update { it.copy(infrastructureMessage = message) }
+                }
+            } else {
+                importMoonOffline(data, sourceName)
+            }
+            if (!TunnelState.state.value.tunnelActive) stopSelf(startId)
+        }
+        if (!executeCoreTask(importAction)) {
+            importMoonOffline(data, sourceName)
+            if (!TunnelState.state.value.tunnelActive) stopSelf(startId)
+        }
+    }
+
+    private fun importMoonOffline(data: ByteArray, sourceName: String?) {
+        when (val result = WorldInfrastructureStore.importMoonOffline(this, data, sourceName)) {
+            is nova.lunavane.WorldImportResult.Success -> TunnelState.update {
+                it.copy(
+                    importedMoonIds = MoonStore.readImportedWorldIds(this),
+                    infrastructureMessage = getString(R.string.infrastructure_moon_imported_offline),
+                )
+            }
+            is nova.lunavane.WorldImportResult.Failure -> {
+                val message = when (result.reason) {
+                    nova.lunavane.WorldImportFailure.INVALID_UPDATE_SIGNATURE ->
+                        getString(R.string.infrastructure_moon_signature_rejected)
+                    nova.lunavane.WorldImportFailure.STORAGE_ERROR ->
+                        getString(R.string.infrastructure_storage_failed)
+                    else -> getString(R.string.infrastructure_moon_import_failed)
+                }
+                TunnelState.update { it.copy(infrastructureMessage = message) }
+            }
+        }
+    }
+
+    private fun removeMoonFileLocally(moonWorldId: String, startId: Int) {
+        val id = normalizeWorldId(moonWorldId) ?: return
+        val remove = {
+            val session = sessionGeneration.get()
+            val handle = coreHandle.get()
+            val removed = if (isCurrentCore(session, handle)) {
+                NativeCore.removeMoonFileLocally(handle, id) == 0 &&
+                    MoonStore.removeImportedWorld(this, id)
+            } else {
+                WorldInfrastructureStore.removeMoonFileOffline(this, id)
+            }
+            TunnelState.update {
+                it.copy(
+                    importedMoonIds = MoonStore.readImportedWorldIds(this),
+                    infrastructureMessage = if (removed) {
+                        getString(R.string.infrastructure_moon_local_file_removed, id)
+                    } else {
+                        getString(R.string.infrastructure_moon_import_failed)
+                    },
+                )
+            }
+            if (!TunnelState.state.value.tunnelActive) stopSelf(startId)
+        }
+        if (!executeCoreTask(remove)) {
+            val removed = WorldInfrastructureStore.removeMoonFileOffline(this, id)
+            TunnelState.update {
+                it.copy(
+                    importedMoonIds = MoonStore.readImportedWorldIds(this),
+                    infrastructureMessage = if (removed) {
+                        getString(R.string.infrastructure_moon_local_file_removed, id)
+                    } else {
+                        getString(R.string.infrastructure_moon_import_failed)
+                    },
+                )
+            }
+            if (!TunnelState.state.value.tunnelActive) stopSelf(startId)
+        }
     }
 
     private fun requestOrbit(moonWorldId: String, moonSeed: String, startId: Int) {

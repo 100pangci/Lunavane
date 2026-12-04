@@ -1,6 +1,6 @@
 # 多网络真机与模拟器测试清单
 
-本文用于 v0.10.0 多网络的设备验收。当前状态：**真机和模拟器均未执行**。JVM 测试、Lint 与构建通过不代表设备上的数据路径、系统 VPN 行为或物理网络恢复已通过。
+本文保留 v0.10.0 多网络的历史验收记录，并扩展为 Planet/Moon 文件管理与开机启动的设备验收清单。当前阶段新增用例需在真机上执行；JVM 测试、Lint 与构建不代表 Android 文件选择器、系统启动广播、VPN 授权或底层网络恢复已通过。
 
 ## 验证记录
 
@@ -8,12 +8,15 @@
 | --- | --- | --- |
 | 改动前 JVM 单元测试 | 通过 | `:app:testDebugUnitTest` |
 | 完整 JVM 单元测试 | 通过 | 18 个测试类，140 个用例，0 失败，0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
-| Android Lint | 通过 | 0 错误，33 条警告；`app/build/reports/lint-results-debug.html` |
-| Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
-| 正式签名 APK/AAB | 未执行 | 本次未构建、签名或发布正式包 |
+| Android Lint | 通过 | 历史记录：0 错误，33 条警告；`app/build/reports/lint-results-debug.html` |
+| v0.10.0 Debug APK | 通过 | 历史记录：`:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| 当前阶段 JVM 单元测试 | 通过 | 148 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
+| 当前阶段 Android Lint | 通过 | 0 错误，51 条警告；`app/build/reports/lint-results-debug.html` |
+| 当前阶段 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| 正式签名 APK/AAB | 未执行 | 本阶段未构建、签名或发布正式包 |
 | 真机 / 模拟器 | 未执行 | ADB 未列出设备；仓库也没有仪器测试源 |
 
-最终组合验证使用 JDK 17 和 Android SDK Platform 36、NDK `28.0.13004108`、CMake `3.22.1`。JVM 覆盖迁移、路由与冲突、ARP/NDP 隔离、成员差量与恢复重放、UI 状态、会话门控、TUN 规格比较和包预算；不替代下面的设备用例。
+项目文档指定的构建基线为 JDK 17 和 Android SDK Platform 36、NDK `28.0.13004108`、CMake `3.22.1`；本次本地 Gradle 验证由 JDK 21 运行。JVM 覆盖迁移、路由与冲突、ARP/NDP 隔离、成员差量与恢复重放、UI 状态、会话门控、TUN 规格比较、包预算及基础设施/启动策略；不替代下面的设备用例。
 
 ## 前置条件
 
@@ -95,20 +98,41 @@
 3. 删除已启用但未连接的网络，确认只删除本地记录和关联路由规则。
 4. 确认节点身份目录、Moon 设置和外观不受删除影响。
 
-### 10. 通知、权限与界面
+### 10. Planet 与 Moon World 文件
+
+1. 在 **设置 → Planet 与 Moon** 导入有效自定义 Planet，确认显示文件来源、World ID、timestamp、Root 和稳定端点；导出后比较文件字节内容。
+2. 分别导入错误 World 类型、损坏文件和超出 Core 上限的文件，确认被拒绝且当前选中的有效 Planet/Moon 文件没有被覆盖。
+3. 导入同 ID 的新 World：有效签名更新可提交给 Core；签名无效、过旧或类型错误的更新被拒绝，旧文件保留。首次导入只检查结构和类型，不显示“来源已认证”。
+4. 在 VPN 运行时切换自定义 Planet、恢复官方 Planet，再删除自定义 Planet；每次确认 Core、TUN 和 UDP socket 完整重建，Node ID、已启用网络、路由规则和 Moon 请求保持。
+5. 导入多个 Moon 文件，确认每个文件分别显示来源和 World 信息；断开 VPN 后重启进程，再连接并确认有效本地 Moon 文件与 Orbit 请求均被交给 Core。
+6. 对已导入 Moon 分别执行“删除本地 Moon 文件”和“向 Core Deorbit”：本地删除不发送 Deorbit、不删除 Orbit seeds，运行中已加载定义可能保留至 Core 重建；Deorbit 仅在 Core 文件确认为已删除后清理 Orbit 记录。
+7. 比较 Moon 导入前后状态目录中的文件，检查非法文件未替换已有有效文件；确认 Moon 定义加载情况仍显示待确认，不根据 Peer 可见性下结论。
+
+### 11. 开机启动与自动连接
+
+1. 全新安装及升级后确认两个开机选项默认关闭，普通进程或设备重启不会自动建立 VPN。
+2. 只启用开机处理，不启用自动连接；重启并解锁后确认 Activity 没有被后台自动打开，通知可引导用户手动打开应用。
+3. 启用开机自动连接，保留多个已启用网络并完成 VPN 授权；重启后确认只创建一个 Core/TUN，所有已启用网络按当前设置加入，节点身份不变。
+4. 分别撤销 VPN 授权、禁用全部网络、拒绝通知权限后重启；确认不启动未授权/空目标会话，并且应用打开时仍显示待处理提示。
+5. 在开机自动连接成功后手动断开，再触发重复启动事件或服务重建；确认本次开机不会自动重连。手动显式连接后继续测试底层切换，确认会话按当前目标恢复。
+6. 设备启动时暂时没有可用物理网络，稍后恢复网络；确认现有底层网络等待/退避流程完整重建 Core、TUN 和 UDP，不创建重复会话。
+7. 在支持 Always-on 设置的 Android 版本检查系统设置和 Manifest 行为：Lunavane 不宣告支持 Always-on；测试不应通过强制 Always-on 模式绕过该限制。
+8. 分别在 Android 13 及以下、Android 14/15 设备测试通知权限、`BOOT_COMPLETED` 与特殊用途前台服务启动限制；记录厂商省电策略和系统版本。
+
+### 12. 通知、权限与界面
 
 1. Android 13+ 首次连接请求通知权限，拒绝后仍可连接。
 2. 拒绝 VPN 授权后显示重试提示；再次连接进入系统授权。
 3. 简中/英文、浅色/深色、动态取色、大字体、横屏和小屏下检查多网络摘要、网络卡片、路由冲突提示和诊断页。
 4. 检查电源按钮、网络卡片和禁用/启用控件的无障碍描述。
 
-### 11. 诊断与隐私
+### 13. 诊断与隐私
 
 1. 诊断页显示每个网络的目标/加入/授权/安装/错误、DNS profile、MTU 和路由冲突。
 2. 日志不包含身份私钥；复制或截图前可遮盖网络 ID、节点地址、虚拟地址和局域网地址。
 3. 清空日志后不保留历史事件。
 
-### 12. 双栈、休眠和资源占用
+### 14. 双栈、休眠和资源占用
 
 1. 同时连接一个 IPv4 网络和一个 IPv6/双栈网络；从同一个 Android 进程同时访问两个网络中的已授权设备。分别验证直连和经网关的受管前缀，记录应用是否需要显式固定源地址。
 2. 让设备熄屏并休眠至少 30 分钟；唤醒后检查两个网络、底层承载、节点 ID 和 TUN 数量。另测试系统终止进程后重新打开应用：运行态应清空、配置保留且不自动连接。
