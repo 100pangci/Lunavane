@@ -843,8 +843,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun deleteCustomPlanet() {
+        val customPlanetWasSelected = WorldInfrastructureStore.customPlanetSelected(this)
         if (!WorldInfrastructureStore.deleteCustomPlanet(this)) {
             showInfrastructureMessage(R.string.infrastructure_planet_delete_failed)
+            if (customPlanetWasSelected && !WorldInfrastructureStore.customPlanetSelected(this)) {
+                restartInfrastructureSessionIfActive()
+            }
             return
         }
         infrastructure.value = WorldInfrastructureStore.snapshot(this)

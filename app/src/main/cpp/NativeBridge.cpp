@@ -390,9 +390,21 @@ public:
                 candidate.type() != ZeroTier::World::TYPE_MOON || candidate.id() != worldId) {
                 return static_cast<int>(ZT_RESULT_FATAL_ERROR_INTERNAL);
             }
+            const std::string path = moonFilePath(worldId);
             std::vector<uint8_t> existing;
-            if (readRegularFile(moonFilePath(worldId), ZT_WORLD_MAX_SERIALIZED_LENGTH, existing) &&
+            if (readRegularFile(path, ZT_WORLD_MAX_SERIALIZED_LENGTH, existing) &&
                 existing == bytes) {
+                suppressedMoonIds_.erase(worldId);
+                forgetLocallyRemovedMoonBytes(worldId);
+                return static_cast<int>(ZT_RESULT_OK);
+            }
+            struct stat fileInfo{};
+            const bool fileMissing = lstat(path.c_str(), &fileInfo) != 0 && errno == ENOENT;
+            const auto removed = locallyRemovedMoonBytes_.find(worldId);
+            if (fileMissing && removed != locallyRemovedMoonBytes_.end() && removed->second == bytes &&
+                writeAtomicFile(path, bytes.data(), bytes.size())) {
+                suppressedMoonIds_.erase(worldId);
+                forgetLocallyRemovedMoonBytes(worldId);
                 return static_cast<int>(ZT_RESULT_OK);
             }
             pendingMoonImportId_ = worldId;
@@ -412,8 +424,16 @@ public:
     int removeMoonFileLocally(uint64_t worldId)
     {
         return invoke([this, worldId] {
-            suppressedMoonIds_.insert(worldId);
-            if (unlink(moonFilePath(worldId).c_str()) == 0 || errno == ENOENT) return 0;
+            const bool newlySuppressed = suppressedMoonIds_.insert(worldId).second;
+            const std::string path = moonFilePath(worldId);
+            std::vector<uint8_t> existing;
+            const bool haveAcceptedBytes = readRegularFile(
+                path, ZT_WORLD_MAX_SERIALIZED_LENGTH, existing);
+            if (unlink(path.c_str()) == 0 || errno == ENOENT) {
+                if (haveAcceptedBytes) rememberLocallyRemovedMoonBytes(worldId, existing);
+                return 0;
+            }
+            if (newlySuppressed) suppressedMoonIds_.erase(worldId);
             return -1;
         });
     }
@@ -422,6 +442,26 @@ private:
     std::string moonFilePath(uint64_t worldId) const
     {
         return stateDir_ + "/moons.d/" + hexId(worldId, 16) + ".moon";
+    }
+
+    void forgetLocallyRemovedMoonBytes(uint64_t worldId)
+    {
+        const auto found = locallyRemovedMoonBytes_.find(worldId);
+        if (found == locallyRemovedMoonBytes_.end()) return;
+        locallyRemovedMoonBytesSize_ -= found->second.size();
+        locallyRemovedMoonBytes_.erase(found);
+    }
+
+    void rememberLocallyRemovedMoonBytes(uint64_t worldId, const std::vector<uint8_t>& bytes)
+    {
+        forgetLocallyRemovedMoonBytes(worldId);
+        if (bytes.empty() || bytes.size() > ZT_WORLD_MAX_SERIALIZED_LENGTH) return;
+        while (locallyRemovedMoonBytesSize_ > ZT_WORLD_MAX_SERIALIZED_LENGTH - bytes.size()) {
+            if (locallyRemovedMoonBytes_.empty()) break;
+            forgetLocallyRemovedMoonBytes(locallyRemovedMoonBytes_.begin()->first);
+        }
+        locallyRemovedMoonBytes_.emplace(worldId, bytes);
+        locallyRemovedMoonBytesSize_ += bytes.size();
     }
 
     // Configuration revisions are allocated and looked up on the Core worker
@@ -628,7 +668,25 @@ private:
         Bridge* bridge = self(user);
         const std::string relative = statePath(type, id, bridge->customPlanet_);
         if (relative.empty()) return;
-        if (type == ZT_STATE_OBJECT_MOON && bridge->suppressedMoonIds_.count(id[0])) return;
+        const bool isMoon = type == ZT_STATE_OBJECT_MOON;
+        if (isMoon) {
+            if (length < 0) {
+                bridge->forgetLocallyRemovedMoonBytes(id[0]);
+                bridge->suppressedMoonIds_.erase(id[0]);
+            } else if (bridge->suppressedMoonIds_.count(id[0])) {
+                if (data && length > 0 &&
+                    static_cast<size_t>(length) <= ZT_WORLD_MAX_SERIALIZED_LENGTH) {
+                    const auto* bytes = static_cast<const uint8_t*>(data);
+                    bridge->rememberLocallyRemovedMoonBytes(
+                        id[0], std::vector<uint8_t>(bytes, bytes + length));
+                } else {
+                    bridge->forgetLocallyRemovedMoonBytes(id[0]);
+                }
+                return;
+            } else {
+                bridge->forgetLocallyRemovedMoonBytes(id[0]);
+            }
+        }
         const std::string path = bridge->stateDir_ + "/" + relative;
         if (length < 0) {
             if (unlink(path.c_str()) != 0 && errno != ENOENT) {
@@ -644,7 +702,7 @@ private:
                 "Cannot atomically write Core state %s: %s", path.c_str(), std::strerror(errno));
             return;
         }
-        if (type == ZT_STATE_OBJECT_MOON && id[0] == bridge->pendingMoonImportId_) {
+        if (isMoon && id[0] == bridge->pendingMoonImportId_) {
             bridge->pendingMoonImportStored_ = true;
         }
     }
@@ -975,6 +1033,8 @@ private:
     std::vector<uint8_t> pendingMoonImport_;
     bool pendingMoonImportStored_ = false;
     std::unordered_set<uint64_t> suppressedMoonIds_;
+    std::unordered_map<uint64_t, std::vector<uint8_t>> locallyRemovedMoonBytes_;
+    size_t locallyRemovedMoonBytesSize_ = 0;
     // Worker-thread-only configuration revision state. Revisions are never 0;
     // 0 is the revision reported for DOWN/DESTROY and for unknown operations.
     std::unordered_map<uint64_t, uint64_t> networkRevisions_;
