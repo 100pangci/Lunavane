@@ -116,6 +116,7 @@
     <string name="traffic_validation_invalid_gateway">请输入字面格式的单播下一跳地址。</string>
     <string name="traffic_validation_duplicate_route">该网络已存在此目标前缀的自定义路由。</string>
     <string name="traffic_validation_default_custom_route">请使用 IPv4 或 IPv6 默认路由选择器设置默认出口。</string>
+    <string name="traffic_validation_invalid_mtu">请输入 576 到 9000 之间的 MTU，或留空以自动设置。</string>
     <string name="action_confirm">确认</string>
     <string name="action_expand">展开详情</string>
     <string name="action_collapse">收起详情</string>
@@ -369,7 +370,7 @@
     <string name="diagnostics_application_rules">已应用的应用规则数</string>
     <string name="diagnostics_invalid_applications">不可用的已选软件包</string>
     <string name="diagnostics_installed_routes">已安装的 TUN 路由</string>
-    <string name="diagnostics_excluded_routes">已排除的目标</string>
+    <string name="diagnostics_excluded_routes">实际排除的 TUN 目标</string>
     <string name="diagnostics_dns_policy">DNS 策略</string>
     <string name="diagnostics_dns_transport">DNS 传输方式</string>
     <string name="diagnostics_peers">节点 Peer（共享）</string>
@@ -429,7 +430,34 @@
     <string name="conflict_kind_route_rule_unresolved">路由规则无法解析</string>
     <string name="conflict_kind_dns_conflict">DNS 冲突</string>
     <string name="conflict_kind_invalid_dns">无效 DNS</string>
+    <string name="conflict_kind_client_policy">客户端策略抑制</string>
+    <string name="conflict_kind_custom_route_invalid">自定义路由无效</string>
+    <string name="conflict_kind_custom_route_duplicate">自定义路由重复</string>
+    <string name="conflict_kind_custom_route_unreachable">下一跳不可达</string>
+    <string name="conflict_kind_default_route_unavailable">默认路由不可用</string>
+    <string name="conflict_kind_custom_dns_unreachable">自定义 DNS 不可达</string>
+    <string name="conflict_kind_invalid_local_policy">本地策略无效</string>
+    <string name="conflict_kind_exclusion_limit">排除路由数量超限</string>
     <string name="conflict_kind_other">其他冲突</string>
+
+    <string name="conflict_description_default_route_unavailable">%1$s：所选网络没有可用的默认路由</string>
+    <string name="conflict_description_managed_dns_unavailable">所选网络没有可用的托管 DNS 配置</string>
+    <string name="conflict_description_custom_dns_unreachable">自定义 DNS 需要有效的服务器、网络和已授权网络配置</string>
+    <string name="conflict_description_policy_address_suppressed">%1$s：已按客户端策略忽略</string>
+    <string name="conflict_description_policy_route_suppressed">%1$s：已按客户端策略忽略</string>
+    <string name="conflict_description_policy_dns_suppressed">已按客户端策略忽略托管 DNS</string>
+    <string name="conflict_description_custom_dns_server_count">自定义 DNS 服务器数量须为 1 到 %1$s 个</string>
+    <string name="conflict_description_custom_dns_invalid_address">%1$s：自定义 DNS 地址无效</string>
+    <string name="conflict_description_custom_dns_invalid_domain">自定义 DNS 搜索域无效</string>
+    <string name="conflict_description_invalid_exclusion_cidr">%1$s：排除 CIDR 无效</string>
+    <string name="conflict_description_physical_lan_unavailable">当前没有可用的物理 LAN 前缀</string>
+    <string name="conflict_description_invalid_mtu_limit">MTU 必须介于 576 到 9000 之间</string>
+    <string name="conflict_description_route_expansion_total_limit">VPN 路由与排除项总数超过 Android 路由上限</string>
+    <string name="conflict_description_route_expansion_difference_limit">路由排除展开后超过 Android 路由上限</string>
+    <string name="conflict_description_custom_route_network_unauthorized">%1$s：所选网络当前未获授权</string>
+    <string name="conflict_description_custom_route_no_family_address">%1$s：网络没有接受此地址族的地址</string>
+    <string name="conflict_description_custom_route_next_hop_unreachable">%1$s 经由 %2$s：下一跳不在链路范围内</string>
+    <string name="conflict_description_custom_route_destination_unreachable">%1$s：目标不在链路范围内且未设置下一跳</string>
 
     <!-- 设置 -->
     <string name="settings_title">设置</string>

@@ -25,7 +25,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import androidx.core.graphics.drawable.toBitmap
 import nova.lunavane.core.NativeCore
 import nova.lunavane.ui.AppearanceSettings
 import nova.lunavane.ui.LunavaneApp
@@ -80,6 +79,8 @@ class MainActivity : ComponentActivity() {
     private val configurationImportError = MutableStateFlow<String?>(null)
     private val packageLoadExecutor = Executors.newSingleThreadExecutor()
     private val packageLoadSequence = AtomicLong()
+    private val configurationIoExecutor = Executors.newSingleThreadExecutor()
+    private val configurationIoSequence = AtomicLong()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingAction = MutableStateFlow<PendingAction?>(null)
     private val permissionPending = MutableStateFlow(false)
@@ -326,7 +327,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         packageLoadSequence.incrementAndGet()
+        configurationIoSequence.incrementAndGet()
         packageLoadExecutor.shutdownNow()
+        configurationIoExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -344,8 +347,6 @@ class MainActivity : ComponentActivity() {
                                     .getOrDefault(info.packageName),
                                 isSystem = info.flags and (ApplicationInfo.FLAG_SYSTEM or
                                     ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
-                                icon = runCatching { info.loadIcon(packageManager).toBitmap(width = 64, height = 64) }
-                                    .getOrNull(),
                             )
                         }
                         .sortedWith(compareBy<InstalledApplication, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
@@ -1001,66 +1002,113 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun launchConfigurationImport() {
+        configurationIoSequence.incrementAndGet()
         configurationImportError.value = null
+        configurationImportPreview.value = null
         configurationDocumentPicker.launch(arrayOf("application/json", "text/json", "*/*"))
     }
 
     private fun importConfigurationDocument(uri: Uri) {
-        val raw = runCatching {
-            contentResolver.openInputStream(uri)?.use { input ->
-                val output = ByteArrayOutputStream(4096)
-                val buffer = ByteArray(4096)
-                var total = 0
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    if (total > ClientConfigurationCodec.MAX_DOCUMENT_BYTES) {
-                        throw IOException("Configuration file exceeds the supported size")
+        val request = configurationIoSequence.incrementAndGet()
+        runCatching {
+            configurationIoExecutor.execute {
+                val session = runCatching {
+                    val raw = contentResolver.openInputStream(uri)?.use { input ->
+                        val output = ByteArrayOutputStream(4096)
+                        val buffer = ByteArray(4096)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > ClientConfigurationCodec.MAX_DOCUMENT_BYTES) {
+                                throw IOException("Configuration file exceeds the supported size")
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray().toString(Charsets.UTF_8)
+                    } ?: throw IOException("The selected document could not be opened")
+                    val document = ClientConfigurationCodec.decode(raw)
+                        ?: throw IOException("The selected configuration is invalid")
+                    previewConfigurationImport(
+                        currentNetworks = NetworkProfileStore.read(this@MainActivity),
+                        currentTraffic = TrafficRoutingStore.read(this@MainActivity),
+                        imported = document,
+                    )
+                }.getOrNull()
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
+                        if (session == null) {
+                            configurationImportPreview.value = null
+                            configurationImportError.value = getString(R.string.configuration_import_invalid)
+                            DiagnosticLog.append("Rejected an invalid client configuration document")
+                        } else {
+                            configurationImportError.value = null
+                            configurationImportPreview.value = session
+                        }
                     }
-                    output.write(buffer, 0, count)
                 }
-                output.toByteArray().toString(Charsets.UTF_8)
-            } ?: throw IOException("The selected document could not be opened")
-        }.getOrNull()
-        val document = raw?.let(ClientConfigurationCodec::decode)
-        if (document == null) {
-            configurationImportPreview.value = null
-            configurationImportError.value = getString(R.string.configuration_import_invalid)
-            DiagnosticLog.append("Rejected an invalid client configuration document")
-            return
+            }
+        }.onFailure {
+            if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
+                configurationImportPreview.value = null
+                configurationImportError.value = getString(R.string.configuration_import_invalid)
+                DiagnosticLog.append("Rejected an invalid client configuration document")
+            }
         }
-        configurationImportError.value = null
-        configurationImportPreview.value = previewConfigurationImport(
-            currentNetworks = NetworkProfileStore.read(this),
-            currentTraffic = trafficRouting.value,
-            imported = document,
-        )
     }
 
     private fun launchConfigurationExport() {
-        val bytes = runCatching {
-            ClientConfigurationCodec.encode(currentClientConfiguration()).toByteArray(Charsets.UTF_8)
-        }.getOrElse {
+        configurationImportError.value = null
+        val request = configurationIoSequence.incrementAndGet()
+        runCatching {
+            configurationIoExecutor.execute {
+                val bytes = runCatching {
+                    ClientConfigurationCodec.encode(currentClientConfiguration()).toByteArray(Charsets.UTF_8)
+                }.getOrNull()
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
+                        if (bytes == null) {
+                            configurationImportError.value = getString(R.string.configuration_export_failed)
+                            DiagnosticLog.append("Could not create the client configuration export")
+                        } else {
+                            pendingConfigurationExportBytes = bytes
+                            configurationDocumentWriter.launch("lunavane-config.json")
+                        }
+                    }
+                }
+            }
+        }.onFailure {
             configurationImportError.value = getString(R.string.configuration_export_failed)
             DiagnosticLog.append("Could not create the client configuration export: ${it.message}")
-            return
         }
-        pendingConfigurationExportBytes = bytes
-        configurationDocumentWriter.launch("lunavane-config.json")
     }
 
     private fun writeConfigurationDocument(uri: Uri) {
         val bytes = pendingConfigurationExportBytes ?: return
         pendingConfigurationExportBytes = null
-        val written = runCatching {
-            contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
-                ?: throw IOException("The selected document could not be opened")
-        }.isSuccess
-        configurationImportError.value = getString(
-            if (written) R.string.configuration_export_complete else R.string.configuration_export_failed,
-        )
-        if (written) DiagnosticLog.append("Exported client configuration without identity or World binaries")
+        val request = configurationIoSequence.incrementAndGet()
+        runCatching {
+            configurationIoExecutor.execute {
+                val written = runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
+                        ?: throw IOException("The selected document could not be opened")
+                }.isSuccess
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
+                        configurationImportError.value = getString(
+                            if (written) R.string.configuration_export_complete else R.string.configuration_export_failed,
+                        )
+                        if (written) {
+                            DiagnosticLog.append("Exported client configuration without identity or World binaries")
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            configurationImportError.value = getString(R.string.configuration_export_failed)
+            DiagnosticLog.append("Could not write the client configuration export: ${it.message}")
+        }
     }
 
     private fun dismissConfigurationPreview() {

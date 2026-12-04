@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,11 +37,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import nova.lunavane.InstalledApplication
 import nova.lunavane.InstalledApplicationList
 import nova.lunavane.R
@@ -81,9 +87,11 @@ internal fun TrafficRoutingSettingsScreen(
     }
     var dnsDomainInput by remember(config.dns.customDomain) { mutableStateOf(config.dns.customDomain) }
     var mtuInput by remember(config.mtuUpperBound) { mutableStateOf(config.mtuUpperBound?.toString().orEmpty()) }
+    var mtuInputError by rememberSaveable(config.mtuUpperBound) { mutableStateOf(false) }
     var inputError by rememberSaveable { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
     val invalidCidrMessage = stringResource(R.string.traffic_validation_invalid_cidr)
+    val invalidMtuMessage = stringResource(R.string.traffic_validation_invalid_mtu)
     val savedNetworkMessage = stringResource(R.string.traffic_validation_saved_network)
     val invalidGatewayMessage = stringResource(R.string.traffic_validation_invalid_gateway)
     val duplicateRouteMessage = stringResource(R.string.traffic_validation_duplicate_route)
@@ -430,7 +438,9 @@ internal fun TrafficRoutingSettingsScreen(
                     onValueChange = { value ->
                         mtuInput = value.filter(Char::isDigit)
                         val number = mtuInput.toIntOrNull()
-                        if (mtuInput.isBlank() || number?.let { it in 576..9000 } == true) {
+                        val valid = mtuInput.isBlank() || number?.let { it in 576..9000 } == true
+                        mtuInputError = !valid
+                        if (valid) {
                             draft = draft.copy(mtuUpperBound = number)
                             saved = false
                         }
@@ -439,6 +449,12 @@ internal fun TrafficRoutingSettingsScreen(
                     placeholder = { Text(stringResource(R.string.traffic_mtu_automatic)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
+                    isError = mtuInputError,
+                    supportingText = if (mtuInputError) {
+                        { Text(invalidMtuMessage, color = MaterialTheme.colorScheme.error) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
@@ -451,7 +467,11 @@ internal fun TrafficRoutingSettingsScreen(
 
         item {
             if (saved) Text(stringResource(R.string.traffic_saved), color = MaterialTheme.colorScheme.primary)
-            Button(onClick = { saved = onSave(draft) }, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { saved = onSave(draft) },
+                enabled = !mtuInputError,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(stringResource(R.string.action_save))
             }
             Spacer(Modifier.height(8.dp))
@@ -590,12 +610,7 @@ private fun ApplicationSelectionRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Checkbox(checked = selected, onCheckedChange = onSelection)
-            val bitmap = remember(application.icon) { application.icon?.asImageBitmap() }
-            if (bitmap != null) {
-                Image(bitmap = bitmap, contentDescription = null, modifier = Modifier.size(40.dp))
-            } else {
-                Spacer(Modifier.size(40.dp))
-            }
+            ApplicationIcon(packageName = application.packageName)
             Column(Modifier.weight(1f)) {
                 Text(application.label.ifBlank { application.packageName }, style = MaterialTheme.typography.bodyLarge)
                 Text(application.packageName, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -607,6 +622,24 @@ private fun ApplicationSelectionRow(
             }
         }
     }
+}
+
+@Composable
+private fun ApplicationIcon(packageName: String) {
+    val context = LocalContext.current
+    var bitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(context, packageName) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(packageName)
+                    .toBitmap(width = 64, height = 64)
+                    .asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    bitmap?.let { loaded ->
+        Image(bitmap = loaded, contentDescription = null, modifier = Modifier.size(40.dp))
+    } ?: Spacer(Modifier.size(40.dp))
 }
 
 @Composable

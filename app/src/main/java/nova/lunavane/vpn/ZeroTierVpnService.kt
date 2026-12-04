@@ -2040,7 +2040,12 @@ class ZeroTierVpnService : VpnService() {
                 tunMtu = actual?.tun?.mtu,
                 applicationRouting = actual?.tun?.applicationRouting,
                 installedTunRoutes = actual?.tun?.installedRoutes.orEmpty().map { it.toString() },
-                excludedTunRoutes = actual?.tun?.excludedPrefixes.orEmpty().map(IpPrefix::toString),
+                excludedTunRoutes = actual?.tun?.let { specification ->
+                    effectiveExcludedTunPrefixes(
+                        specification,
+                        supportsSystemRouteExclusions = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                    )
+                }.orEmpty().map(IpPrefix::toString),
                 dnsPolicyMode = actual?.tun?.dnsMode?.name ?: "AUTOMATIC",
                 dnsTransport = actual?.tun?.dnsTransport?.name,
             )

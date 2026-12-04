@@ -116,6 +116,7 @@
     <string name="traffic_validation_invalid_gateway">Enter a literal unicast next-hop address.</string>
     <string name="traffic_validation_duplicate_route">This network already has a custom route for that prefix.</string>
     <string name="traffic_validation_default_custom_route">Choose a default exit with the IPv4 or IPv6 default-route selector.</string>
+    <string name="traffic_validation_invalid_mtu">Enter an MTU from 576 to 9000, or leave it blank for automatic.</string>
     <string name="action_confirm">Confirm</string>
     <string name="action_expand">Details</string>
     <string name="action_collapse">Hide details</string>
@@ -370,7 +371,7 @@
     <string name="diagnostics_application_rules">Applied app rules</string>
     <string name="diagnostics_invalid_applications">Unavailable selected packages</string>
     <string name="diagnostics_installed_routes">Installed TUN routes</string>
-    <string name="diagnostics_excluded_routes">Excluded destinations</string>
+    <string name="diagnostics_excluded_routes">Effective excluded TUN destinations</string>
     <string name="diagnostics_dns_policy">DNS policy</string>
     <string name="diagnostics_dns_transport">DNS transport</string>
     <string name="diagnostics_peers">Node peers (shared)</string>
@@ -430,7 +431,34 @@
     <string name="conflict_kind_route_rule_unresolved">Route rule unresolved</string>
     <string name="conflict_kind_dns_conflict">DNS conflict</string>
     <string name="conflict_kind_invalid_dns">Invalid DNS</string>
+    <string name="conflict_kind_client_policy">Client policy suppression</string>
+    <string name="conflict_kind_custom_route_invalid">Invalid custom route</string>
+    <string name="conflict_kind_custom_route_duplicate">Duplicate custom route</string>
+    <string name="conflict_kind_custom_route_unreachable">Unreachable next hop</string>
+    <string name="conflict_kind_default_route_unavailable">Unavailable default route</string>
+    <string name="conflict_kind_custom_dns_unreachable">Unreachable custom DNS</string>
+    <string name="conflict_kind_invalid_local_policy">Invalid local policy</string>
+    <string name="conflict_kind_exclusion_limit">Exclusion limit</string>
     <string name="conflict_kind_other">Other conflict</string>
+
+    <string name="conflict_description_default_route_unavailable">%1$s: selected network has no usable default route</string>
+    <string name="conflict_description_managed_dns_unavailable">Selected network has no available managed DNS profile</string>
+    <string name="conflict_description_custom_dns_unreachable">Custom DNS requires a network, valid servers, and an authorized network configuration</string>
+    <string name="conflict_description_policy_address_suppressed">%1$s: ignored by client policy</string>
+    <string name="conflict_description_policy_route_suppressed">%1$s: ignored by client policy</string>
+    <string name="conflict_description_policy_dns_suppressed">Managed DNS ignored by client policy</string>
+    <string name="conflict_description_custom_dns_server_count">Custom DNS requires between 1 and %1$s servers</string>
+    <string name="conflict_description_custom_dns_invalid_address">%1$s: invalid custom DNS address</string>
+    <string name="conflict_description_custom_dns_invalid_domain">Custom DNS search domain is invalid</string>
+    <string name="conflict_description_invalid_exclusion_cidr">%1$s: invalid exclusion CIDR</string>
+    <string name="conflict_description_physical_lan_unavailable">No current physical LAN prefix is available</string>
+    <string name="conflict_description_invalid_mtu_limit">MTU must be between 576 and 9000</string>
+    <string name="conflict_description_route_expansion_total_limit">VPN routes and exclusions exceed the Android route limit</string>
+    <string name="conflict_description_route_expansion_difference_limit">Route exclusions exceed the Android route limit</string>
+    <string name="conflict_description_custom_route_network_unauthorized">%1$s: selected network is not currently authorized</string>
+    <string name="conflict_description_custom_route_no_family_address">%1$s: network has no accepted address in this family</string>
+    <string name="conflict_description_custom_route_next_hop_unreachable">%1$s via %2$s: next hop is not on-link</string>
+    <string name="conflict_description_custom_route_destination_unreachable">%1$s: destination is not on-link and has no next hop</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>

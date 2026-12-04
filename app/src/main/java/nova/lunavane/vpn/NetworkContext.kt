@@ -41,6 +41,28 @@ internal fun sameAndroidTunSettings(a: TunSpecification, b: TunSpecification): B
         a.dnsMode == b.dnsMode && a.dnsTransport == b.dnsTransport &&
         a.routeExpansionError == b.routeExpansionError
 
+internal fun effectiveExcludedTunPrefixes(
+    specification: TunSpecification,
+    supportsSystemRouteExclusions: Boolean,
+): List<IpPrefix> {
+    if (specification.routeExpansionError != null) return emptyList()
+    if (supportsSystemRouteExclusions) return specification.excludeRoutes.distinct()
+
+    return specification.excludedPrefixes.flatMap { excluded ->
+        specification.routes.mapNotNull { route ->
+            if (!route.overlaps(excluded)) {
+                null
+            } else if (route.contains(excluded.address)) {
+                excluded
+            } else {
+                route.takeIf { excluded.contains(it.address) }
+            }
+        }
+    }.distinct().sortedWith(
+        compareBy<IpPrefix>({ it.version }, { it.prefixLength }, { it.address.toString() }),
+    )
+}
+
 internal fun acquirePacketWork(
     global: PacketWorkBudget,
     local: PacketWorkBudget,

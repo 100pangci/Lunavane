@@ -521,7 +521,7 @@ private fun RoutingConflictBlock(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = conflict.prefixLabel.ifBlank { conflict.key },
+                text = routingConflictDescription(conflict),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
                 fontFamily = FontFamily.Monospace,

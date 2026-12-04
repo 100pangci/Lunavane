@@ -53,6 +53,8 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.DEFAULT_ROUTE_SELECTION_UNAVAILABLE,
                     prefixLabel = "$target: selected network has no usable default route",
                     networkIds = listOf(selected),
+                    description = RoutingConflictDescription.DEFAULT_ROUTE_UNAVAILABLE,
+                    descriptionArguments = listOf(target),
                 )
             }
         }
@@ -67,6 +69,7 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.CUSTOM_DNS_UNREACHABLE,
                     prefixLabel = "Selected network has no available managed DNS profile",
                     networkIds = listOfNotNull(selected),
+                    description = RoutingConflictDescription.MANAGED_DNS_UNAVAILABLE,
                 )
             }
         }
@@ -182,6 +185,7 @@ internal object MultiNetworkRouting {
                 kind = RoutingConflictKind.INVALID_LOCAL_POLICY,
                 prefixLabel = mtuLimit.error.orEmpty(),
                 networkIds = emptyList(),
+                description = RoutingConflictDescription.INVALID_MTU_LIMIT,
             )
         }
         val minimumMtu = minOf(controllerMinimumMtu, mtuLimit.value ?: controllerMinimumMtu)
@@ -249,9 +253,12 @@ internal object MultiNetworkRouting {
         val relevantExclusions = exclusions.filter { excluded ->
             tunRoutes.any { route -> route.overlaps(excluded) }
         }.distinct()
+        var routeExpansionDescription: RoutingConflictDescription? = null
         var routeExpansionError: String? = when {
-            tunRoutes.size + relevantExclusions.size > MAX_TUN_ROUTE_PREFIXES ->
+            tunRoutes.size + relevantExclusions.size > MAX_TUN_ROUTE_PREFIXES -> {
+                routeExpansionDescription = RoutingConflictDescription.ROUTE_EXPANSION_TOTAL_LIMIT
                 "VPN routes and exclusions exceed the Android route limit"
+            }
             else -> null
         }
         val installedRoutes = if (routeExpansionError != null) {
@@ -271,6 +278,7 @@ internal object MultiNetworkRouting {
                         is CidrDifferenceResult.Success -> addAll(difference.prefixes)
                         CidrDifferenceResult.LimitExceeded -> {
                             routeExpansionError = "Route exclusions exceed the Android route limit"
+                            routeExpansionDescription = RoutingConflictDescription.ROUTE_EXPANSION_DIFFERENCE_LIMIT
                             clear()
                             break
                         }
@@ -301,6 +309,7 @@ internal object MultiNetworkRouting {
                 kind = RoutingConflictKind.EXCLUSION_EXPANSION_LIMIT,
                 prefixLabel = routeExpansionError.orEmpty(),
                 networkIds = emptyList(),
+                description = routeExpansionDescription,
             )
         }
 
@@ -433,6 +442,8 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.CUSTOM_ROUTE_INVALID,
                     prefixLabel = "$prefix: selected network is not currently authorized",
                     networkIds = listOf(networkId),
+                    description = RoutingConflictDescription.CUSTOM_ROUTE_NETWORK_UNAUTHORIZED,
+                    descriptionArguments = listOf(prefix.toString()),
                 )
                 continue
             }
@@ -476,6 +487,16 @@ internal object MultiNetworkRouting {
                         else -> "$prefix: destination is not on-link and has no next hop"
                     },
                     networkIds = listOf(networkId),
+                    description = when {
+                        !hasFamilyAddress -> RoutingConflictDescription.CUSTOM_ROUTE_NO_FAMILY_ADDRESS
+                        gatewayText != null -> RoutingConflictDescription.CUSTOM_ROUTE_NEXT_HOP_UNREACHABLE
+                        else -> RoutingConflictDescription.CUSTOM_ROUTE_DESTINATION_UNREACHABLE
+                    },
+                    descriptionArguments = when {
+                        !hasFamilyAddress -> listOf(prefix.toString())
+                        gatewayText != null -> listOf(prefix.toString(), gatewayText)
+                        else -> listOf(prefix.toString())
+                    },
                 )
                 continue
             }
@@ -501,6 +522,8 @@ internal object MultiNetworkRouting {
                         kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
                         prefixLabel = "${address.address}/${address.prefix}: ignored by client policy",
                         networkIds = listOf(networkId),
+                        description = RoutingConflictDescription.CLIENT_POLICY_ADDRESS_SUPPRESSED,
+                        descriptionArguments = listOf("${address.address}/${address.prefix}"),
                     )
                 }
                 emptyList()
@@ -515,6 +538,8 @@ internal object MultiNetworkRouting {
                         kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
                         prefixLabel = "$prefix: ignored by client policy",
                         networkIds = listOf(networkId),
+                        description = RoutingConflictDescription.CLIENT_POLICY_ROUTE_SUPPRESSED,
+                        descriptionArguments = listOf(prefix.toString()),
                     )
                 }
                 accepted
@@ -529,6 +554,7 @@ internal object MultiNetworkRouting {
                             kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
                             prefixLabel = "Managed DNS ignored by client policy",
                             networkIds = listOf(networkId),
+                            description = RoutingConflictDescription.CLIENT_POLICY_DNS_SUPPRESSED,
                         )
                     }
                     emptyList()
@@ -554,6 +580,7 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.CUSTOM_DNS_UNREACHABLE,
                     prefixLabel = "Custom DNS requires a network, valid servers, and an authorized network configuration",
                     networkIds = listOfNotNull(networkId),
+                    description = RoutingConflictDescription.CUSTOM_DNS_UNREACHABLE,
                 )
             } else {
                 prepared[target] = prepared[target].copy(
@@ -583,6 +610,8 @@ internal object MultiNetworkRouting {
                 kind = RoutingConflictKind.INVALID_DNS,
                 prefixLabel = "Custom DNS requires between 1 and $MAX_CUSTOM_DNS_SERVERS servers",
                 networkIds = emptyList(),
+                description = RoutingConflictDescription.CUSTOM_DNS_SERVER_COUNT,
+                descriptionArguments = listOf(MAX_CUSTOM_DNS_SERVERS.toString()),
             )
             return emptyList()
         }
@@ -597,6 +626,8 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.INVALID_DNS,
                     prefixLabel = "$raw: invalid custom DNS address",
                     networkIds = emptyList(),
+                    description = RoutingConflictDescription.CUSTOM_DNS_INVALID_ADDRESS,
+                    descriptionArguments = listOf(raw),
                 )
             }
             address
@@ -618,6 +649,7 @@ internal object MultiNetworkRouting {
             kind = RoutingConflictKind.INVALID_DNS,
             prefixLabel = "Custom DNS search domain is invalid",
             networkIds = emptyList(),
+            description = RoutingConflictDescription.CUSTOM_DNS_INVALID_DOMAIN,
         )
         return ""
     }
@@ -638,6 +670,8 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.INVALID_LOCAL_POLICY,
                     prefixLabel = "$raw: invalid exclusion CIDR",
                     networkIds = emptyList(),
+                    description = RoutingConflictDescription.INVALID_EXCLUSION_CIDR,
+                    descriptionArguments = listOf(raw),
                 )
             } else {
                 prefixes += prefix
@@ -650,6 +684,7 @@ internal object MultiNetworkRouting {
                     kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
                     prefixLabel = "No current physical LAN prefix is available",
                     networkIds = emptyList(),
+                    description = RoutingConflictDescription.PHYSICAL_LAN_UNAVAILABLE,
                 )
             } else {
                 prefixes += physicalLanPrefixes
@@ -1195,6 +1230,8 @@ internal object MultiNetworkRouting {
         kind: RoutingConflictKind,
         prefixLabel: String,
         networkIds: List<String>,
+        description: RoutingConflictDescription? = null,
+        descriptionArguments: List<String> = emptyList(),
     ): RoutingConflict = RoutingConflict(
         key = key,
         kind = kind,
@@ -1202,6 +1239,8 @@ internal object MultiNetworkRouting {
         networkIds = networkIds.distinct().sorted(),
         resolvable = false,
         applied = false,
+        description = description,
+        descriptionArguments = descriptionArguments,
     )
 
     private fun invalid(
@@ -1602,6 +1641,27 @@ internal enum class RoutingConflictKind {
     EXCLUSION_EXPANSION_LIMIT,
 }
 
+internal enum class RoutingConflictDescription {
+    DEFAULT_ROUTE_UNAVAILABLE,
+    MANAGED_DNS_UNAVAILABLE,
+    CUSTOM_DNS_UNREACHABLE,
+    CLIENT_POLICY_ADDRESS_SUPPRESSED,
+    CLIENT_POLICY_ROUTE_SUPPRESSED,
+    CLIENT_POLICY_DNS_SUPPRESSED,
+    CUSTOM_DNS_SERVER_COUNT,
+    CUSTOM_DNS_INVALID_ADDRESS,
+    CUSTOM_DNS_INVALID_DOMAIN,
+    INVALID_EXCLUSION_CIDR,
+    PHYSICAL_LAN_UNAVAILABLE,
+    INVALID_MTU_LIMIT,
+    ROUTE_EXPANSION_TOTAL_LIMIT,
+    ROUTE_EXPANSION_DIFFERENCE_LIMIT,
+    CUSTOM_ROUTE_NETWORK_UNAUTHORIZED,
+    CUSTOM_ROUTE_NO_FAMILY_ADDRESS,
+    CUSTOM_ROUTE_NEXT_HOP_UNREACHABLE,
+    CUSTOM_ROUTE_DESTINATION_UNREACHABLE,
+}
+
 internal data class RoutingConflict(
     val key: String,
     val kind: RoutingConflictKind,
@@ -1610,6 +1670,8 @@ internal data class RoutingConflict(
     val resolvable: Boolean,
     val applied: Boolean,
     val selectedNetworkId: String? = null,
+    val description: RoutingConflictDescription? = null,
+    val descriptionArguments: List<String> = emptyList(),
 )
 
 internal data class NetworkAddress(

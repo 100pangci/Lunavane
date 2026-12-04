@@ -40,6 +40,8 @@ internal fun ConfigurationSettingsScreen(
     onDismissPreview: () -> Unit,
     onApply: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
 ) {
+    val importCompleteMessage = stringResource(R.string.configuration_import_complete)
+    val exportCompleteMessage = stringResource(R.string.configuration_export_complete)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -65,7 +67,11 @@ internal fun ConfigurationSettingsScreen(
                 Text(stringResource(R.string.configuration_import))
             }
             if (importError != null) {
-                Text(importError, color = MaterialTheme.colorScheme.error)
+                val successful = importError == importCompleteMessage || importError == exportCompleteMessage
+                Text(
+                    importError,
+                    color = if (successful) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
             }
         }
     }
