@@ -1,5 +1,6 @@
 package nova.lunavane
 
+import nova.lunavane.vpn.ApplicationRoutingResolution
 import nova.lunavane.vpn.NetworkRecoveryPhase
 import nova.lunavane.vpn.PeerInfo
 import nova.lunavane.vpn.RoutingConflict
@@ -135,6 +136,11 @@ internal data class TunnelUiState(
     val rebuildingUnderlay: Boolean = false,
     val tunMtu: Int? = null,
     val tunConfigurationError: String? = null,
+    val applicationRouting: ApplicationRoutingResolution? = null,
+    val installedTunRoutes: List<String> = emptyList(),
+    val excludedTunRoutes: List<String> = emptyList(),
+    val dnsPolicyMode: String = "AUTOMATIC",
+    val dnsTransport: String? = null,
 ) {
     val connectedNetworkCount: Int
         get() = if (tunnelActive && !rebuildingUnderlay && recoveryPhase == NetworkRecoveryPhase.READY &&

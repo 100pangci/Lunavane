@@ -12,6 +12,9 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 通过 Android `VpnService` 建立一个统一 TUN，将已启用且已授权网络的虚拟地址、受管路由、DNS 和 MTU 纳入统一计划；单个网络失败或离开不会关闭其他健康网络。
 - 在 TUN 与 ZeroTier Core 之间转发 IPv4/IPv6 包；应用侧按网络隔离 ARP、IPv6 NDP、组播订阅和邻居解析期间的待发包，并按网络配置世代校验数据路径。
 - 对合并后的地址和路由执行全局最长前缀匹配（LPM）。相同前缀必须由用户选择网络或禁用；未解决或禁用的路由不安装，且不以更宽的 VPN 路由替代。路由获胜网络必须拥有数据包的精确源地址，不自动改写源地址、不做 NAT、不跨网络转发；不同长度的前缀重叠只作为提示，重复地址只应用被选择/获胜网络的一项。
+- 在 **设置 → 流量分流** 配置客户端侧 ALL、ALLOWLIST、DENYLIST 应用分流，以及逐网络接受地址、受管路由、默认路由和 DNS 的策略。空白或全部失效的白名单、应用目录查询失败时仅允许 Lunavane 通过 VPN，避免无意扩大接管范围。应用目录异步加载，支持搜索、系统/用户筛选、批量选择、图标、包名和已卸载条目。
+- 支持按 IPv4/IPv6 分别选择默认出口、添加带可选下一跳的自定义 CIDR 路由、排除指定前缀或当前物理 Wi-Fi/以太网 LAN、选择自动/指定网络/禁用/自定义 DNS，并设置只会降低合并 MTU 的用户上限。Android 13 及以上使用系统路由排除；较早版本通过 CIDR 差集安装精确路由，超出系统路由数量限制时不会安装部分结果。
+- 在 **设置 → 配置** 通过系统文件选择器导入/导出版本化 JSON。导入前可预览并选择合并或覆盖、处理网络与路由冲突，以及是否导入流量和外观设置；本地偏好写入失败时尝试恢复旧值。配置文件不含 ZeroTier 节点身份、Planet/Moon World 二进制或开机自动连接设置。
 - 统一 TUN 只使用一个 DNS profile；DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个可用 DNS profile 时选择一个或禁用。TUN MTU 取已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，应用不会静默提升 MTU，而是抑制 IPv6 地址、路由和 DNS。该限制记录在 [多网络路由契约](docs/multi-network-routing.md) 和设备验收清单中。
 - 通过 Android `ConnectivityManager` 观察所有非 VPN 的 Wi-Fi、蜂窝和以太网候选，先比较 validated 和 Internet 状态，再按链路类型选择；跨类型的同等候选保留当前网络，同类型的同等候选优先较新出现的网络，以支持双卡运营商切换。检测到所选底层网络变化或当前承载网络丢失时，会重建 ZeroTier Core 与 VPN TUN 会话，并按当前启用集合恢复 Join 和 Moon；UDP socket 绑定失败时依次尝试其他候选，并按 1/2/4/8/16/30 秒有限退避恢复。
 - 每个隧道会话使用 session generation 和 Core handle 校验回调与异步任务；旧会话的数据包、配置和回调不会写入新会话。
@@ -23,7 +26,7 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、启用/禁用成员关系、逐网络配置、路由规则和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角。
 - 连接状态由节点、各虚拟网络、恢复阶段和错误状态共同推导，区分未连接、连接中、等待授权、已连接、切换网络、恢复中、恢复失败和连接错误；仅在至少一个网络已授权、实际安装且恢复阶段就绪时把该网络计为已连接，不会只凭 VPN 隧道存在就宣称连接成功。
 - 支持跟随系统、浅色和深色外观，以及 Android 12 及以上的动态取色；可关闭动态取色回退到内置品牌配色。界面提供英文和简体中文，界面文案均由 Android 字符串资源提供（LEAF/MOON/PLANET 等协议角色名和原始诊断数据除外）。
-- 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供外观、开机策略、Planet/Moon 基础设施、版本、项目说明、GitHub 仓库和第三方开源许可入口。
+- 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供流量分流、配置导入导出、外观、开机策略、Planet/Moon 基础设施、版本、项目说明、GitHub 仓库和第三方开源许可入口。流量诊断显示实际应用分流、安装路由、排除前缀、DNS 模式/传输和策略错误。
 - 提供自适应 Android 启动器图标。
 
 ## 运行要求
@@ -122,6 +125,28 @@ Moon Orbit 请求可以离线预先保存。在 **Moon** 页输入 16 位十六�
 
 Deorbit 后应用会检查 Core 状态目录中的 Moon 文件是否已移除；对于未能加载的损坏文件，Core 桥接也会在 Deorbit 请求成功后尝试清理该文件。若文件仍存在或文件状态无法确认，应用会保留本地记录并提示重试；只有确认文件不存在后才删除本地保存。
 
+### 高级流量分流
+
+**设置 → 流量分流** 管理仅保存在本机的客户端策略，不会更改 ZeroTier 控制器配置。应用模式含义如下：
+
+- **全部应用**：不按应用包名限制其他应用的 TUN 流量；VPN 宿主 Lunavane 自身会被排除，避免客户端流量递归进入隧道。
+- **允许列表**：只让选中的已安装应用使用 VPN。名单为空、条目全部失效或系统应用目录查询失败时会 fail closed，仅 Lunavane 自身进入 VPN；安装应用列表在后台读取，卸载或无效条目会显示为不可用。
+- **拒绝列表**：排除选中的已安装应用；已卸载的包不会作为活动排除规则。Android 的应用过滤作用于 VPN 流量范围，不是逐网络的应用规则，也不是设备级防火墙。
+
+逐网络策略可以拒绝该网络下发的地址、普通受管路由、默认路由或 DNS。普通受管路由支持逐 CIDR 覆盖网络默认选择；IPv4 与 IPv6 默认出口必须分别指定，未明确选择的默认路由保持未安装。自定义路由只能绑定到已保存网络；启用时还要求该网络已授权并有同地址族地址。填写下一跳时，下一跳必须落在该网络当前接受的 on-link 前缀内；不填下一跳时，目标须能由已接受的 on-link 前缀直接到达。无效或不可达规则会显示在诊断中且不会安装。
+
+指定排除 CIDR 会从 VPN 路由覆盖范围中移除相应地址。**排除物理 LAN** 根据当前非 VPN Wi-Fi/以太网接口计算私有、链路本地和 IPv6 ULA 前缀；蜂窝网络不提供此类 LAN 前缀。Android 13 及以上通过系统排除路由实现，较早系统展开 CIDR 差集；差集超过 Android 路由数量上限时，该路由计划会 fail closed，不会安装不完整的 VPN 路由。排除只影响被 TUN 捕获的路由，不构成物理网络的防火墙规则。
+
+DNS 可设为自动选择、指定已保存网络、禁用或自定义。走 VPN 的自定义 DNS 必须属于选定的已授权网络，并能由该网络已安装的受管路由覆盖；走系统网络的自定义 DNS 不写入 VPN DNS 列表，DNS 服务器地址会从 VPN 路由覆盖中排除。Android 不保证 DNS 按应用或 ZeroTier 网络隔离。MTU 上限为空表示自动；设置后最终 MTU 仍取控制器网络最小 MTU 与该上限的较小值，过低时按现有 IPv6 约束抑制 IPv6，不会为达到下限而调高 MTU。
+
+保存策略会让正在运行的服务重新规划并更新 TUN，不重建 ZeroTier Core。Android 可能因 VPN Builder 规格变化而替换 TUN 接口；物理底层网络变化仍走既有完整恢复流程。策略细节和边界见[高级流量分流契约](docs/advanced-traffic-routing.md)。
+
+### 导入和导出客户端配置
+
+**设置 → 配置** 使用 Android 系统文件选择器读写 UTF-8 JSON，单文件上限为 2 MiB。导入器先验证格式标识、版本、字段和数量上限，再显示网络、启用项、自定义路由、Moon Orbit 请求及冲突摘要。合并模式保留本机已有网络顺序，追加新网络，并合并启用集合、Moon 请求和元数据；覆盖模式以导入网络状态替换本机网络。网络名称、冲突路由规则及 Moon 来源可按界面选项采用导入值。流量策略和外观需单独选择是否导入。
+
+导出文件包括已保存网络和路由规则、客户端流量策略、外观、Moon Orbit 请求及已导入 Moon 的 ID/来源元数据。它不包含节点身份或私钥、Planet/Moon 文件内容、开机设置、VPN 授权或运行态。导入 Moon 元数据不会自动导入 Moon World 二进制。完整字段、冲突规则和格式升级约定见[配置文件格式](docs/configuration-format.md)。
+
 ## 路由和数据路径
 
 ```text
@@ -163,9 +188,10 @@ Manifest 声明的权限：
 - `RECEIVE_BOOT_COMPLETED`：接收系统开机完成广播；自动连接默认关闭，不会自动打开 Activity。
 - `FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_SPECIAL_USE`：维持用户主动建立的 VPN 前台服务。
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
+- `QUERY_ALL_PACKAGES`：为应用分流设置读取完整已安装应用目录，支持系统应用、无启动器应用、包名搜索和失效条目显示；查询在后台执行，目录只用于本机策略与界面，不上传。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
-应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。
+应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、客户端流量策略、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。`QUERY_ALL_PACKAGES` 仅用于本机应用选择和分流策略；应用目录、包名和流量策略不会上传。配置 JSON 是用户主动选择导出的文件，可能包含网络 ID、应用包名、路由、DNS、Moon 请求及来源名称；应按敏感配置妥善保管。导出文件不含身份私钥或 World 二进制。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。
 
 首页、网络页、诊断页和截图可能显示 ZeroTier 节点地址、虚拟地址及受管路由等信息；诊断日志会记录运行状态、网络状态和部分下一跳 IP。若在 Issue 或公开讨论中分享日志或截图，请遮盖网络 ID、节点地址、局域网/虚拟地址及其他可识别信息。不要分享身份目录或任何私钥。
 
@@ -177,7 +203,10 @@ Manifest 声明的权限：
 - **路由冲突、未解决或已禁用**：**网络** 页会显示路由规则和冲突。相同前缀必须选择网络或显式禁用；未解决或禁用的前缀不会安装，也不会回退到更宽的 VPN 路由。
 - **跨网络访问目标被丢弃**：统一 TUN 下，数据包的源地址必须属于路由获胜网络；源地址不匹配会被丢弃并记录诊断，应用不会改写源地址或改走其他网络。请使用正确网络的源地址。
 - **能访问虚拟网段但不能访问远端 LAN**：检查 **网络** 页的路由列表是否有目标 LAN 前缀及下一跳，并确认远端网关转发和返回路由有效。
-- **多网络 DNS 不解析**：统一 TUN 只使用一个可路由的 DNS profile；DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个可用 profile 时选择一个或禁用 DNS。
+- **多网络 DNS 不解析**：统一 TUN 只使用一个可路由的 DNS profile；DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个可用 profile 时选择一个或禁用 DNS。使用自定义 DNS 时确认选定的 VPN/系统网络传输方式，并核对诊断中的 DNS 模式和传输。
+- **允许列表应用无法联网或所有应用都进入 VPN**：检查 **设置 → 流量分流** 的有效应用模式和诊断中的失效包。空白/全部失效的白名单或应用目录查询失败会仅允许 Lunavane 进入 VPN；系统 VPN 路由及其他 VPN 应用也可能影响最终结果。
+- **局域网绕行或自定义路由无效**：确认物理 LAN 前缀来自当前 Wi-Fi/以太网接口，并检查排除项是否与安装路由重叠。自定义下一跳必须位于目标网络已接受的同地址族 on-link 前缀内；诊断会给出拒绝原因。旧 Android 展开排除路由时可能触发路由数量上限，此时相关 VPN 路由计划不会部分安装。
+- **导入配置失败或结果不同**：检查 JSON 格式版本、文件大小和预览冲突选择。导入只写客户端偏好，不会携带节点身份或 World 文件，也不会更改开机连接设置；导入 Moon 元数据不等于导入 Moon 二进制文件。
 - **IPv6 或大包异常**：统一 TUN 的 MTU 取已加入且已授权网络的最小值；若计划包含 IPv6 而最小 MTU 低于 1280，应用不会静默提升，而是抑制 IPv6 地址、路由和 DNS，此时 IPv6 不可用，IPv4（如有）仍可工作。限制说明见 [多网络路由契约](docs/multi-network-routing.md)。
 - **网络切换后暂时离线**：首页的“恢复阶段”和 **诊断** 页会显示当前恢复状态。短暂等待退避重试；若显示恢复失败（Recovery exhausted），切换一次物理网络或重新连接后会重新开始候选选择。打开 **诊断** 页查看 UDP socket、Peer 刷新和邻居解析事件。
 - **有物理网络但 UDP socket 创建失败**：查看 **诊断** 页中的 socket 错误。如果系统拒绝 `Network.bindSocket()`，或绑定后仍报 “Network is unreachable”，应用会记录原因并使用已由 `VpnService.protect()` 排除在 VPN 路由之外的默认物理路由继续发送；若 socket 创建、VPN protect 或本地端口绑定失败，则继续有限退避重试。
@@ -188,7 +217,7 @@ Manifest 声明的权限：
 
 ## 多网络真机验收建议
 
-本地验证：148 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、51 条警告，Debug APK 构建成功。真机和模拟器均未执行多网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
+本地验证：178 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、54 条警告，Debug APK 构建成功。当前未连接真机或模拟器，未执行 Android VPN 路由、应用过滤和底层网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
 
 快速验收：
 
@@ -223,14 +252,16 @@ adb logcat -s ZeroTierNova
 
 ## 开发结构
 
-- `app/src/main/java/nova/lunavane/MainActivity.kt`：Compose 入口、VPN 授权与连接/断开动作串行化、SAF World 文件导入导出、开机设置与提示状态。
+- `app/src/main/java/nova/lunavane/MainActivity.kt`：Compose 入口、VPN 授权与连接/断开动作串行化、SAF World 和版本化客户端 JSON 配置导入导出、后台应用目录加载、流量策略同步、开机设置与提示状态。
 - `app/src/main/java/nova/lunavane/NetworkProfiles.kt` 与 `NetworkProfileStore.kt`：已保存网络的校验、排序、迁移、启用集合和路由规则及本地持久化；旧版选中网络只迁入启用集合一次，写入失败时保留旧数据。
 - `app/src/main/java/nova/lunavane/TunnelState.kt`：可观察的 UI 状态，以及节点、多网络摘要、恢复阶段、Peer、DNS、MTU、Moon 操作结果等只读字段。
 - `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、单一 Core/统一 TUN、逐网络 Join/Leave、UDP socket、TUN 转发、邻居解析、物理网络切换、World Core 操作与 Peer 刷新。
 - `BootCompletedReceiver.kt`、`BootStartup.kt`：默认关闭的开机决策、Boot ID 去重、手动断开抑制及授权/启动提示。
 - `WorldInfrastructure.kt`、`MoonStore.kt`：World 结构解析、本地文件原子存储、来源元数据、Planet 模式选择和 Moon 文件/Orbit 请求分离。
 - `app/src/main/java/nova/lunavane/vpn/NetworkContext.kt`、`NetworkMembership.kt`、`NetworkPort.kt`：网络会话上下文、配置世代、成员关系差异和逐网络端口。
-- `app/src/main/java/nova/lunavane/vpn/MultiNetworkRouting.kt`：地址族、全局 LPM、相同前缀冲突、源地址归属、DNS profile 和统一 TUN MTU 的纯逻辑决策。
+- `app/src/main/java/nova/lunavane/vpn/MultiNetworkRouting.kt`：地址族、全局 LPM、相同前缀冲突、源地址归属、逐网络策略、自定义路由、DNS profile、排除路由和统一 TUN MTU 的纯逻辑决策。
+- `app/src/main/java/nova/lunavane/TrafficRoutingStore.kt`、`vpn/TrafficRoutingConfig.kt`、`vpn/ApplicationRouting.kt` 与 `vpn/RouteExclusion.kt`：客户端流量策略、应用包过滤解析、CIDR 差集和偏好 JSON 持久化。
+- `app/src/main/java/nova/lunavane/ClientConfiguration.kt`、`ui/ConfigurationSettingsScreen.kt`：版本化配置文件校验、导入预览/合并和 SAF 配置迁移界面。
 - `app/src/main/java/nova/lunavane/vpn/`：会话校验、UDP 发送结果、有界包预算、网络候选与切换策略、恢复策略/调度和 Peer 行解析等可测试逻辑。
 - `app/src/main/java/nova/lunavane/core/`：JNI 声明和 Native 回调接口。
 - `app/src/main/cpp/NativeBridge.cpp`：官方 ZeroTier C API 桥接、原子状态文件持久化、World 类型/签名更新校验、Moon 导入和 Peer 查询；所有 JNI 方法需与 Kotlin 声明保持同步。
@@ -240,9 +271,8 @@ adb logcat -s ZeroTierNova
 - `app/src/test/java/nova/lunavane/vpn/`：本地 JVM 单元测试，覆盖会话校验、发送结果、恢复策略和调度、候选选择、包预算、Peer 解析、多网络路由决策、网络成员关系和网络端口。
 - `app/src/test/java/nova/lunavane/ui/`：连接状态推导、输入校验和 Moon 分组的本地单元测试。
 - `app/src/test/java/nova/lunavane/NetworkProfilesTest.kt`：网络列表迁移、去重、重命名、选择、删除、排序、最近使用、启用集合和路由规则状态。
-- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md` 与 `docs/multi-network-device-testing.md`：多网络架构审计、Planet/Moon/开机生命周期、路由契约和扩展设备验收清单。
-- `docs/v0.10.0-release-notes.md`：v0.10.0 多网络发布说明草稿。
-- `docs/v0.11.0-release-notes.md`：自建基础设施与开机启动发布说明草稿。
+- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md`、`docs/advanced-traffic-routing.md`、`docs/configuration-format.md` 与 `docs/multi-network-device-testing.md`：多网络架构、客户端路由与流量策略、配置文件契约和扩展设备验收清单。
+- `docs/v0.10.0-release-notes.md`、`docs/v0.11.0-release-notes.md`、`docs/v0.12.0-release-notes.md`：各阶段发布说明草稿。
 
 ## 已知限制
 
@@ -250,6 +280,7 @@ adb logcat -s ZeroTierNova
 - CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
 - 已验证环境不代表 IPv6、所有 Android 厂商系统、所有网络或所有 ZeroTier 拓扑均已验证。
 - 多个网络共享一个 Core 和一个统一 TUN。单个物理底层网络异常会触发整个会话重建，期间所有网络短暂中断；网络之间不是故障隔离的独立隧道。
+- Android 应用过滤和路由排除由 `VpnService.Builder` 提供，实际行为受 Android 版本与厂商系统影响。`QUERY_ALL_PACKAGES` 受应用商店政策约束；分发渠道可能要求提交包可见性用途说明或调整审核申报，部署前应核对目标渠道的当前政策。
 - 相同前缀冲突必须由用户选择网络或显式禁用；未解决或禁用的路由不会安装，也不会回退到更宽的 VPN 路由。不同长度的前缀重叠只提供 advisory，最终可达性仍取决于 LPM、源地址归属、对端授权和远端网关。
 - 数据包的源地址必须属于路由获胜网络；不匹配的包会被丢弃并记录诊断，应用不会改写源地址、不做 NAT、不跨网络转发。
 - 统一 TUN 只使用一个 DNS profile，且 DNS 服务器必须由同一网络实际安装的受管路由覆盖，不能依赖默认路由。多个 eligible profile 时只能选择一个或禁用；Android 不保证 DNS 按网络隔离，也不保证统一 TUN 下的源地址选择，因此 DNS 选择不是安全边界。

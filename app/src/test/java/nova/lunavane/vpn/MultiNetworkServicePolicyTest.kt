@@ -45,6 +45,9 @@ class MultiNetworkServicePolicyTest {
         assertEquals(IpAddress.parse("10.0.0.2"), changed.routeOutbound(source, destination)?.nextHop)
         assertTrue(sameAndroidTunSettings(original.tun, changed.tun))
         assertFalse(sameAndroidTunSettings(original.tun, changed.tun.copy(mtu = 1400)))
-        assertFalse(sameAndroidTunSettings(original.tun, changed.tun.copy(routes = emptyList())))
+        assertFalse(sameAndroidTunSettings(original.tun, changed.tun.copy(
+            routes = emptyList(),
+            installedRoutes = emptyList(),
+        )))
     }
 }

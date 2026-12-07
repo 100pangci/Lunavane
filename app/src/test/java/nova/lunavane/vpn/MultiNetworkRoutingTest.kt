@@ -860,6 +860,396 @@ class MultiNetworkRoutingTest {
         assertNull(plan.routeOutbound(ByteArray(20).also { it[0] = 0x90.toByte() }))
     }
 
+    @Test
+    fun perNetworkPoliciesFilterAddressesRoutesDefaultsAndDnsBeforeResolution() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(
+                RouteConfig("192.0.2.0", 24),
+                RouteConfig("0.0.0.0", 0, "10.0.0.1"),
+            ),
+            dnsServers = listOf("10.0.0.53"),
+        )
+        val policy = NetworkTrafficPolicy(
+            acceptManagedAddresses = false,
+            acceptManagedRoutes = false,
+            acceptIpv4DefaultRoute = false,
+            acceptManagedDns = false,
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                networkPolicies = mapOf(id(networkA) to policy),
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+            ),
+        )
+
+        assertTrue(plan.tun.addresses.isEmpty())
+        assertTrue(plan.tun.routes.isEmpty())
+        assertTrue(plan.tun.dnsServers.isEmpty())
+        assertTrue(plan.conflicts.any { it.kind == RoutingConflictKind.LOCAL_POLICY_SUPPRESSED })
+    }
+
+    @Test
+    fun perRouteDecisionCanOverrideNetworkRouteDefault() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("192.0.2.0", 24)),
+        )
+        val accepted = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                networkPolicies = mapOf(
+                    id(networkA) to NetworkTrafficPolicy(
+                        acceptManagedRoutes = false,
+                        managedRouteDecisions = mapOf("192.0.2.0/24" to ManagedRouteDecision.USE),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(accepted.tun.routes.contains(prefix("192.0.2.0/24")))
+
+        val rejected = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                networkPolicies = mapOf(
+                    id(networkA) to NetworkTrafficPolicy(
+                        acceptManagedRoutes = true,
+                        managedRouteDecisions = mapOf("192.0.2.0/24" to ManagedRouteDecision.IGNORE),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(rejected.tun.routes.contains(prefix("192.0.2.0/24")))
+    }
+
+    @Test
+    fun explicitDefaultExitIsPerFamilyAndHonorsNetworkAcceptancePolicy() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24), AddressConfig("2001:db8:1::2", 64)),
+            routes = listOf(
+                RouteConfig("0.0.0.0", 0, "10.0.0.1"),
+                RouteConfig("::", 0, "2001:db8:1::1"),
+            ),
+        )
+        val b = config(
+            networkB,
+            addresses = listOf(AddressConfig("10.1.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.1.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a, b),
+            traffic = TrafficRoutingConfig(
+                networkPolicies = mapOf(
+                    id(networkA) to NetworkTrafficPolicy(acceptIpv4DefaultRoute = false),
+                ),
+                defaultRoutes = DefaultRouteSelection(
+                    ipv4NetworkId = id(networkB),
+                    ipv4DecisionMade = true,
+                    ipv6NetworkId = id(networkA),
+                    ipv6DecisionMade = true,
+                ),
+            ),
+        )
+
+        assertEquals(id(networkB), plan.routeOutbound(ip("10.1.0.2"), ip("8.8.8.8"))?.networkId)
+        assertNull(plan.routeOutbound(ip("10.0.0.2"), ip("8.8.8.8")))
+        assertEquals(id(networkA), plan.routeOutbound(ip("2001:db8:1::2"), ip("2001:4860:4860::8888"))?.networkId)
+        assertTrue(plan.tun.routes.contains(prefix("0.0.0.0/0")))
+        assertTrue(plan.tun.routes.contains(prefix("::/0")))
+    }
+
+    @Test
+    fun customRoutesRequireReachableSameFamilyNextHops() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+        )
+        val valid = CustomRoute(
+            id = "valid",
+            destination = "192.0.2.0/24",
+            networkId = id(networkA),
+            nextHop = "10.0.0.1",
+        )
+        val invalid = CustomRoute(
+            id = "invalid",
+            destination = "198.51.100.0/24",
+            networkId = id(networkA),
+            nextHop = "10.9.0.1",
+        )
+        val customDefault = CustomRoute(
+            id = "custom-default",
+            destination = "0.0.0.0/0",
+            networkId = id(networkA),
+            nextHop = "10.0.0.1",
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(customRoutes = listOf(valid, invalid, customDefault)),
+        )
+
+        assertEquals(id(networkA), plan.routeOutbound(ip("10.0.0.2"), ip("192.0.2.1"))?.networkId)
+        assertEquals(ip("10.0.0.1"), plan.routeOutbound(ip("10.0.0.2"), ip("192.0.2.1"))?.nextHop)
+        assertNull(plan.routeOutbound(ip("10.0.0.2"), ip("198.51.100.1")))
+        assertTrue(plan.conflicts.any {
+            it.kind == RoutingConflictKind.CUSTOM_ROUTE_UNREACHABLE_NEXT_HOP && it.key == "custom:invalid"
+        })
+        assertFalse(plan.tun.routes.contains(prefix("0.0.0.0/0")))
+        assertTrue(plan.conflicts.any {
+            it.kind == RoutingConflictKind.CUSTOM_ROUTE_INVALID && it.key == "custom:custom-default"
+        })
+    }
+
+    @Test
+    fun systemDnsAndExplicitExclusionsAreAppliedToVpnRoutes() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+                exclusions = RouteExclusionConfig(
+                    cidrs = setOf("192.0.2.0/24"),
+                    excludePhysicalLan = true,
+                ),
+                dns = DnsPolicy(
+                    mode = DnsPolicyMode.CUSTOM,
+                    customServers = listOf("8.8.8.8"),
+                    customDomain = "example.test",
+                    customTransport = CustomDnsTransport.SYSTEM_NETWORK,
+                ),
+            ),
+            physicalLanPrefixes = listOf(prefix("172.16.0.0/16")),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(listOf(ip("8.8.8.8")), plan.tun.dnsServers)
+        assertEquals(DnsPolicyMode.CUSTOM, plan.tun.dnsMode)
+        assertEquals(CustomDnsTransport.SYSTEM_NETWORK, plan.tun.dnsTransport)
+        assertTrue(plan.tun.excludeRoutes.containsAll(listOf(
+            prefix("192.0.2.0/24"),
+            prefix("172.16.0.0/16"),
+            prefix("8.8.8.8/32"),
+        )))
+        assertNull(plan.routeOutbound(ip("10.0.0.2"), ip("8.8.8.8")))
+        assertTrue(plan.tun.routes.contains(prefix("0.0.0.0/0")))
+    }
+
+    @Test
+    fun olderAndroidReceivesExactRouteDifferenceInsteadOfSystemExclusions() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(routeRule("0.0.0.0/0") to id(networkA)),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24"))),
+            supportsRouteExclusion = false,
+        )
+
+        assertTrue(plan.tun.excludeRoutes.isEmpty())
+        assertFalse(plan.tun.installedRoutes.any { it.overlaps(prefix("10.0.0.0/24")) })
+        assertTrue(plan.tun.routes.contains(prefix("0.0.0.0/0")))
+        assertNull(plan.routeOutbound(ip("10.0.0.2"), ip("10.0.0.5")))
+        assertEquals(id(networkA), plan.routeOutbound(ip("10.0.0.2"), ip("8.8.8.8"))?.networkId)
+    }
+
+    @Test
+    fun dnsModesSelectManagedCustomAndDisabledProfiles() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            dnsServers = listOf("10.0.0.53"),
+            dnsDomain = "managed.test",
+        )
+        val selected = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(dns = DnsPolicy(mode = DnsPolicyMode.NETWORK, networkId = id(networkA))),
+        )
+        assertEquals(listOf(ip("10.0.0.53")), selected.dns.servers)
+        assertEquals(id(networkA), selected.dns.networkId)
+
+        val custom = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                dns = DnsPolicy(
+                    mode = DnsPolicyMode.CUSTOM,
+                    networkId = id(networkA),
+                    customServers = listOf("10.0.0.54"),
+                    customDomain = "custom.test",
+                    customTransport = CustomDnsTransport.VPN,
+                ),
+            ),
+        )
+        assertEquals(listOf(ip("10.0.0.54")), custom.dns.servers)
+        assertEquals("custom.test", custom.dns.domain)
+        assertEquals(CustomDnsTransport.VPN, custom.dns.transport)
+
+        val disabled = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(dns = DnsPolicy(mode = DnsPolicyMode.DISABLED)),
+        )
+        assertTrue(disabled.dns.disabled)
+        assertTrue(disabled.tun.dnsServers.isEmpty())
+    }
+
+    @Test
+    fun managedDnsBypassedByAnExclusionIsReportedAndDisabled() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("10.0.0.0", 24)),
+            dnsServers = listOf("10.0.0.53"),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(MultiNetworkRouteRules.DNS_KEY to id(networkA)),
+            traffic = TrafficRoutingConfig(
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        // The resolver's route exists, but the final exclusion set bypasses it, so it must not be
+        // advertised as an installed resolver and the conflict must be visible to the user.
+        assertTrue(plan.tun.dnsServers.isEmpty())
+        assertTrue(plan.dns.disabled)
+        assertTrue(plan.conflicts.any {
+            it.description == RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY
+        })
+    }
+
+    @Test
+    fun systemNetworkDnsIsNotDroppedWhenItIsExcluded() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+                exclusions = RouteExclusionConfig(cidrs = setOf("192.0.2.0/24")),
+                dns = DnsPolicy(
+                    mode = DnsPolicyMode.CUSTOM,
+                    customServers = listOf("192.0.2.53"),
+                    customTransport = CustomDnsTransport.SYSTEM_NETWORK,
+                ),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        // SYSTEM_NETWORK servers are intentionally routed outside the tunnel; their address is an
+        // exclusion, not a resolver, so the choice must survive the exclusion filter.
+        assertEquals(listOf(ip("192.0.2.53")), plan.tun.dnsServers)
+        assertEquals(CustomDnsTransport.SYSTEM_NETWORK, plan.tun.dnsTransport)
+        assertTrue(plan.tun.excludeRoutes.contains(prefix("192.0.2.0/24")))
+    }
+
+    @Test
+    fun broadExclusionIsClippedToTheVpnRoutesItCovers() {
+        // VPN includes 192.168.1.0/24 but the user excludes the broader 192.168.0.0/16. Android's
+        // longest-prefix match would keep sending 192.168.1.x into the TUN because the more specific
+        // /24 route beats the /16 exclusion, then Lunavane drops the packet as excluded, which
+        // black-holes the traffic. The exclusion must be clipped to the /24 route it actually covers.
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("192.168.1.0", 24, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = setOf("192.168.0.0/16"))),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(listOf(prefix("192.168.1.0/24")), plan.tun.excludeRoutes)
+        // The logical exclusion set still describes intent, but every system exclusion is now a
+        // subset of a VPN route so Android and the dispatcher agree on what is bypassed.
+        assertTrue(plan.tun.excludeRoutes.all { excluded ->
+            plan.tun.installedRoutes.any { route -> route.contains(excluded.address) }
+        })
+    }
+
+    @Test
+    fun narrowerExclusionInsideARouteIsInstalledUnchanged() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        assertTrue(plan.tun.excludeRoutes.contains(prefix("10.0.0.0/24")))
+    }
+
+    @Test
+    fun routeLimitFailureKeepsThePlanRejected() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        // Each isolated /32 hole carved out of a /0 default costs dozens of sibling prefixes, so a
+        // handful of scattered exclusions exceed the 256-prefix cap on the legacy CIDR-difference
+        // path.
+        val exclusions = (1..20).mapTo(linkedSetOf()) { "10.$it.0.1/32" }
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(routeRule("0.0.0.0/0") to id(networkA)),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = exclusions)),
+            supportsRouteExclusion = false,
+        )
+
+        // The expanded difference exceeds the route cap, so the planner must flag the failure and
+        // hand the service an empty installed set rather than a silently trimmed one.
+        assertTrue(planRejectedByRouteLimit(plan.tun))
+        assertTrue(plan.tun.installedRoutes.isEmpty())
+        assertTrue(plan.conflicts.any {
+            it.kind == RoutingConflictKind.EXCLUSION_EXPANSION_LIMIT
+        })
+    }
+
+    @Test
+    fun mtuUpperBoundOnlyLowersNetworkMinimumAndCanSuppressIpv6() {
+        val dualStack = config(
+            networkA,
+            mtu = 1500,
+            addresses = listOf(AddressConfig("10.0.0.2", 24), AddressConfig("2001:db8::2", 64)),
+        )
+        val lowered = MultiNetworkRouting.build(
+            configs = listOf(dualStack),
+            traffic = TrafficRoutingConfig(mtuUpperBound = 1380),
+        )
+        assertEquals(1380, lowered.tun.mtu)
+        assertFalse(lowered.tun.ipv6Suppressed)
+
+        val tooLow = MultiNetworkRouting.build(
+            configs = listOf(dualStack),
+            traffic = TrafficRoutingConfig(mtuUpperBound = 1200),
+        )
+        assertEquals(1200, tooLow.tun.mtu)
+        assertTrue(tooLow.tun.ipv6Suppressed)
+        assertTrue(tooLow.tun.addresses.none { it.address.version == 6 })
+        assertTrue(tooLow.tun.routes.none { it.version == 6 })
+    }
+
     private fun config(
         id: Long,
         name: String = id(id),

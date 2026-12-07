@@ -134,6 +134,56 @@ internal fun DiagnosticsScreen(
                     value = state.tunMtu?.toString() ?: stringResource(R.string.value_unavailable),
                     monospace = true,
                 )
+                state.applicationRouting?.let { routing ->
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_application_routing),
+                        value = stringResource(when (routing.effectiveMode) {
+                            nova.lunavane.vpn.ApplicationRoutingMode.ALL -> R.string.traffic_app_mode_all
+                            nova.lunavane.vpn.ApplicationRoutingMode.ALLOWLIST -> R.string.traffic_app_mode_allowlist
+                            nova.lunavane.vpn.ApplicationRoutingMode.DENYLIST -> R.string.traffic_app_mode_denylist
+                        }),
+                    )
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_application_rules),
+                        value = routing.appliedRuleCount.toString(),
+                    )
+                    if (routing.invalidApplications.isNotEmpty()) {
+                        DataRow(
+                            label = stringResource(R.string.diagnostics_invalid_applications),
+                            value = routing.invalidApplications.joinToString("\n") { it.packageName },
+                            monospace = true,
+                        )
+                    }
+                }
+                DataRow(
+                    label = stringResource(R.string.diagnostics_installed_routes),
+                    value = state.installedTunRoutes.joinToString("\n")
+                        .ifBlank { stringResource(R.string.value_unavailable) },
+                    monospace = true,
+                )
+                DataRow(
+                    label = stringResource(R.string.diagnostics_excluded_routes),
+                    value = state.excludedTunRoutes.joinToString("\n")
+                        .ifBlank { stringResource(R.string.value_unavailable) },
+                    monospace = true,
+                )
+                DataRow(
+                    label = stringResource(R.string.diagnostics_dns_policy),
+                    value = stringResource(when (state.dnsPolicyMode) {
+                        "NETWORK" -> R.string.traffic_dns_network
+                        "DISABLED" -> R.string.traffic_dns_disabled
+                        "CUSTOM" -> R.string.traffic_dns_custom
+                        else -> R.string.traffic_dns_automatic
+                    }),
+                )
+                state.dnsTransport?.let { transport ->
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_dns_transport),
+                        value = stringResource(if (transport == "SYSTEM_NETWORK") {
+                            R.string.traffic_dns_system_transport
+                        } else R.string.traffic_dns_vpn_transport),
+                    )
+                }
                 DataRow(
                     label = stringResource(R.string.diagnostics_peers),
                     value = if (state.peersQueried) {
@@ -471,7 +521,7 @@ private fun RoutingConflictBlock(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = conflict.prefixLabel.ifBlank { conflict.key },
+                text = routingConflictDescription(conflict),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
                 fontFamily = FontFamily.Monospace,

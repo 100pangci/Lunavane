@@ -1,6 +1,6 @@
 # 多网络真机与模拟器测试清单
 
-本文保留 v0.10.0 多网络的历史验收记录，并扩展为 Planet/Moon 文件管理与开机启动的设备验收清单。当前阶段新增用例需在真机上执行；JVM 测试、Lint 与构建不代表 Android 文件选择器、系统启动广播、VPN 授权或底层网络恢复已通过。
+本文保留 v0.10.0 多网络的历史验收记录，并扩展为 Planet/Moon 文件管理、开机启动和 v0.12.0 高级流量策略的设备验收清单。新增用例需在真机/模拟器上执行；JVM 测试、Lint 与构建不代表 Android 文件选择器、系统启动广播、应用包过滤、VPN 路由排除、DNS 或底层网络恢复已通过。
 
 ## 验证记录
 
@@ -10,11 +10,14 @@
 | 完整 JVM 单元测试 | 通过 | 18 个测试类，140 个用例，0 失败，0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
 | Android Lint | 通过 | 历史记录：0 错误，33 条警告；`app/build/reports/lint-results-debug.html` |
 | v0.10.0 Debug APK | 通过 | 历史记录：`:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
-| 当前阶段 JVM 单元测试 | 通过 | 148 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
-| 当前阶段 Android Lint | 通过 | 0 错误，51 条警告；`app/build/reports/lint-results-debug.html` |
-| 当前阶段 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
-| 正式签名 APK/AAB | 未执行 | 本阶段未构建、签名或发布正式包 |
-| 真机 / 模拟器 | 未执行 | ADB 未列出设备；仓库也没有仪器测试源 |
+| v0.11.0 阶段 JVM 单元测试 | 通过 | 148 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
+| v0.11.0 阶段 Android Lint | 通过 | 0 错误，51 条警告；`app/build/reports/lint-results-debug.html` |
+| v0.11.0 阶段 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| v0.11.0 正式签名 APK/AAB | 未执行 | v0.11.0 阶段未构建、签名或发布正式包 |
+| v0.12.0 JVM 单元测试 | 通过 | 23 个测试类、178 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
+| v0.12.0 Android Lint | 通过 | 0 错误，54 条警告；`app/build/reports/lint-results-debug.html` |
+| v0.12.0 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| v0.12.0 真机 / 模拟器 | 未执行 | `adb devices -l` 未列出设备；路由、应用过滤和 DNS 行为仍待设备验收 |
 
 项目文档指定的构建基线为 JDK 17 和 Android SDK Platform 36、NDK `28.0.13004108`、CMake `3.22.1`；本次本地 Gradle 验证由 JDK 21 运行。JVM 覆盖迁移、路由与冲突、ARP/NDP 隔离、成员差量与恢复重放、UI 状态、会话门控、TUN 规格比较、包预算及基础设施/启动策略；不替代下面的设备用例。
 
@@ -138,6 +141,37 @@
 2. 让设备熄屏并休眠至少 30 分钟；唤醒后检查两个网络、底层承载、节点 ID 和 TUN 数量。另测试系统终止进程后重新打开应用：运行态应清空、配置保留且不自动连接。
 3. 两个网络同时持续传输，令一个网络达到高负载，检查另一个网络仍能正常通信。记录吞吐、丢包、`adb shell dumpsys meminfo nova.lunavane.debug` 中的内存变化，以及设备允许读取时的线程和文件描述符数量。
 4. 连续重复独立 Join/Leave、增删路由、物理切换及全局停止，检查队列在压力下有界、计数停止后回落，线程和文件描述符不持续增加。
+
+### 15. 应用分流与逐网络接受策略
+
+1. 选择 `ALL`，从两个不同应用发起网络请求，确认两者都按 TUN 路由规则处理。
+2. 选择非空允许列表，只选择测试应用 A；确认 A 的目标包进入 VPN，未选择应用 B 使用 Android 物理默认路由。通过 VPN 统计/抓包或受控端点确认，不仅依赖 UI 状态。
+3. 把允许列表清空，再分别卸载允许列表内应用和重载目录；确认白名单为空或所有条目失效时仅 Lunavane 自身使用 VPN，没有扩大为全部应用。
+4. 选择拒绝列表并选中应用 A；确认 A 绕过 VPN，B 仍可使用 VPN。确认失效/卸载条目显示为不可用或不作为活动拒绝项。
+5. 在支持系统/无启动器应用的设备检查目录可见性；后台刷新期间 UI 不冻结。检查查询失败提示与服务策略回退（可通过受控测试环境模拟查询失败）。
+6. 连接两个网络后拒绝其中一个网络的地址、普通受管路由和 DNS，确认该网络对应候选不安装，而另一网络保持可用。逐 CIDR `USE/IGNORE` 能覆盖网络默认策略。
+7. 分别拒绝 IPv4 与 IPv6 默认路由，再逐地址族选择默认出口；确认未选或当前网络无有效默认路由时对应默认前缀不安装，两个地址族决定互不影响。
+8. 修改应用策略或逐网络策略时确认 UI/诊断反映新 TUN 计划，ZeroTier Core/Node ID 不因策略同步重建；检查失败时不把旧应用过滤策略报告为新策略已生效。
+
+### 16. 自定义路由与路由排除
+
+1. 添加目标由网络 A 的 on-link 前缀覆盖的无网关 CIDR，确认路由安装并仍受全局冲突与源地址归属约束。
+2. 添加带同地址族且位于网络 A on-link 前缀内的下一跳，确认安装；再测试异地址族、非 on-link、无地址或未授权网络，确认均不安装并显示原因。
+3. 确认重复自定义路由、不可达路由和自定义默认路由被拒绝或保持未安装；修改网络接受策略后重新验证下一跳可达性。
+4. 添加与一条已安装 VPN 路由部分重叠和完全覆盖的排除 CIDR，确认排除地址不会进入 TUN，其余 VPN 路由仍可用。
+5. Android 13+ 检查系统 VPN 路由表中的 exclude route；Android 8–12 检查展开后的 CIDR 差集，确认它没有扩大原 VPN 前缀。
+6. 启用物理 LAN 排除，在 Wi-Fi 和 Ethernet 分别检查当前私有/链路本地/ULA 前缀绕行；切换物理网络后确认排除随当前接口更新。蜂窝网络不应凭空生成 LAN 前缀。
+7. 用大量排除前缀制造路由数量上限情况，确认系统没有安装部分覆盖或意外扩大路由范围，诊断显示展开失败。
+
+### 17. DNS、MTU 与配置文件迁移
+
+1. 分别验证自动 DNS、指定网络 DNS、禁用 DNS，以及自定义 VPN DNS；VPN DNS 服务器无法由选定网络非默认受管路由覆盖时确认不安装。
+2. 选择自定义 `SYSTEM_NETWORK` DNS，确认 VPN Builder 不配置该 DNS 且服务器 IP 有路由排除；通过物理网络测试解析，不将其描述为按应用隔离的安全边界。
+3. 设定高于所有网络 MTU 的上限、低于最小 MTU 的上限，再设定会使 IPv6 最终 MTU 低于 1280 的上限；确认最终值只会降低，低 MTU 情况按契约抑制 IPv6。
+4. 导出配置 JSON，检查包含网络/路由/流量策略/外观/Moon 请求和元数据，不含 Node ID、私钥、World 二进制和开机自动连接选项；检查 UTF-8 文件大小限制。
+5. 通过系统文件选择器导入有效文件，查看网络、路由和流量策略冲突预览；分别验证合并、优先导入冲突和覆盖，以及选择保留本机流量策略/外观。
+6. 导入错误版本、必需结构缺失、非法 ID、超限文件和损坏 JSON，确认导入拒绝且本机设置不变。重启应用后检查成功导入的网络、策略、外观和 Moon 元数据持久化。
+7. 确认配置中的 Moon ID/来源元数据不会代替 World 文件导入；实际 Moon World 仍需通过独立 World 文件选择器导入。
 
 ## 记录模板
 

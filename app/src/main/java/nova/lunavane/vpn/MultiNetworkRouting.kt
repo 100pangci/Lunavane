@@ -11,14 +11,70 @@ internal object MultiNetworkRouting {
     fun build(
         configs: List<NetworkConfig>,
         rules: Map<String, String> = emptyMap(),
+        traffic: TrafficRoutingConfig = TrafficRoutingConfig(),
+        physicalLanPrefixes: List<IpPrefix> = emptyList(),
+        supportsRouteExclusion: Boolean = true,
+        applicationRouting: ApplicationRoutingResolution? = null,
     ): MultiNetworkRoutingPlan {
-        val normalizedRules = MultiNetworkRouteRules.normalize(rules)
-        val conflicts = mutableListOf<RoutingConflict>()
-
-        // Last configuration per network wins. The Core should only expose one current config, but
-        // an update racing with a snapshot must not create two profiles for the same network.
+        val advanced = prepareAdvancedConfigs(configs, traffic)
+        val routeRules = rules.toMutableMap()
+        if (traffic.defaultRoutes.ipv4DecisionMade) {
+            routeRules["route:ipv4:0.0.0.0/0"] = traffic.defaultRoutes.ipv4NetworkId.orEmpty()
+        }
+        if (traffic.defaultRoutes.ipv6DecisionMade) {
+            routeRules["route:ipv6:::/0"] = traffic.defaultRoutes.ipv6NetworkId.orEmpty()
+        }
+        when (traffic.dns.mode) {
+            DnsPolicyMode.AUTOMATIC -> Unit
+            DnsPolicyMode.NETWORK -> routeRules[MultiNetworkRouteRules.DNS_KEY] =
+                normalizeTrafficNetworkId(traffic.dns.networkId.orEmpty()).value.orEmpty()
+            DnsPolicyMode.DISABLED -> routeRules[MultiNetworkRouteRules.DNS_KEY] = ""
+            DnsPolicyMode.CUSTOM -> routeRules[MultiNetworkRouteRules.DNS_KEY] =
+                if (traffic.dns.customTransport == CustomDnsTransport.VPN) {
+                    normalizeTrafficNetworkId(traffic.dns.networkId.orEmpty()).value.orEmpty()
+                } else {
+                    ""
+                }
+        }
+        val normalizedRules = MultiNetworkRouteRules.normalize(routeRules)
+        val conflicts = advanced.conflicts.toMutableList()
+        listOf(
+            Triple(traffic.defaultRoutes.ipv4DecisionMade, traffic.defaultRoutes.ipv4NetworkId, "0.0.0.0/0"),
+            Triple(traffic.defaultRoutes.ipv6DecisionMade, traffic.defaultRoutes.ipv6NetworkId, "::/0"),
+        ).forEach { (decisionMade, rawSelected, target) ->
+            val selected = normalizeTrafficNetworkId(rawSelected.orEmpty()).value
+            if (decisionMade && selected != null && advanced.configs.none { config ->
+                    config.status == 1 && networkIdHex(config.networkId) == selected &&
+                        config.routes.any { IpPrefix.parse(it.address, it.prefix)?.toString() == target }
+                }
+            ) {
+                conflicts += conflict(
+                    key = "policy:default:$target",
+                    kind = RoutingConflictKind.DEFAULT_ROUTE_SELECTION_UNAVAILABLE,
+                    prefixLabel = "$target: selected network has no usable default route",
+                    networkIds = listOf(selected),
+                    description = RoutingConflictDescription.DEFAULT_ROUTE_UNAVAILABLE,
+                    descriptionArguments = listOf(target),
+                )
+            }
+        }
+        if (traffic.dns.mode == DnsPolicyMode.NETWORK) {
+            val selected = normalizeTrafficNetworkId(traffic.dns.networkId.orEmpty()).value
+            if (selected == null || advanced.configs.none {
+                    it.status == 1 && networkIdHex(it.networkId) == selected && it.dnsServers.isNotEmpty()
+                }
+            ) {
+                conflicts += conflict(
+                    key = "policy:dns:network",
+                    kind = RoutingConflictKind.CUSTOM_DNS_UNREACHABLE,
+                    prefixLabel = "Selected network has no available managed DNS profile",
+                    networkIds = listOfNotNull(selected),
+                    description = RoutingConflictDescription.MANAGED_DNS_UNAVAILABLE,
+                )
+            }
+        }
         val uniqueConfigs = LinkedHashMap<Long, NetworkConfig>()
-        for (config in configs) {
+        for (config in advanced.configs) {
             if (config.status == 1) uniqueConfigs[config.networkId] = config
         }
         val prepared = uniqueConfigs.values
@@ -119,16 +175,25 @@ internal object MultiNetworkRouting {
         val allAppliedRoutes = appliedPrefixOwners.keys
         val hasIpv6 = allAppliedAddresses.any { it.address.version == 6 } ||
             allAppliedRoutes.any { it.version == 6 }
-        val minimumMtu = prepared.asSequence()
+        val controllerMinimumMtu = prepared.asSequence()
             .filter { appliedByNetwork[it.networkId].orEmpty().isNotEmpty() }
             .minOfOrNull(PreparedNetwork::mtu) ?: DEFAULT_MTU
-        // Never raise the MTU a controller actually advertised. Core itself clamps its network
-        // MTU to at least 1280, so this path only handles malformed/forged input defensively. If a
-        // merged TUN would claim IPv6 while its minimum MTU is below the IPv6 floor, suppress all
-        // IPv6 state in the plan instead of silently raising the advertised MTU.
+        val mtuLimit = normalizeMtuUpperBound(traffic.mtuUpperBound)
+        if (!mtuLimit.isValid) {
+            conflicts += conflict(
+                key = "policy:mtu",
+                kind = RoutingConflictKind.INVALID_LOCAL_POLICY,
+                prefixLabel = mtuLimit.error.orEmpty(),
+                networkIds = emptyList(),
+                description = RoutingConflictDescription.INVALID_MTU_LIMIT,
+            )
+        }
+        val minimumMtu = minOf(controllerMinimumMtu, mtuLimit.value ?: controllerMinimumMtu)
+        // Never raise the MTU a controller actually advertised. A user cap can only reduce the
+        // merged value; if that crosses the IPv6 floor, suppress IPv6 instead of raising the TUN.
         val ipv6Suppressed = hasIpv6 && minimumMtu < IPV6_MIN_MTU
 
-        val dns = resolveDns(
+        val managedDns = resolveDns(
             prepared = prepared,
             appliedByNetwork = appliedByNetwork,
             lookup = lookup,
@@ -136,6 +201,30 @@ internal object MultiNetworkRouting {
             conflicts = conflicts,
             ipv6Suppressed = ipv6Suppressed,
         )
+        val dns = if (traffic.dns.mode == DnsPolicyMode.CUSTOM &&
+            traffic.dns.customTransport == CustomDnsTransport.SYSTEM_NETWORK
+        ) {
+            val custom = parseCustomDns(traffic.dns, conflicts)
+            DnsSelection(
+                networkId = null,
+                servers = custom,
+                domain = normalizeDnsDomain(traffic.dns.customDomain, conflicts),
+                candidates = emptyList(),
+                disabled = custom.isEmpty(),
+                mode = DnsPolicyMode.CUSTOM,
+                transport = CustomDnsTransport.SYSTEM_NETWORK,
+            )
+        } else {
+            managedDns.copy(
+                mode = traffic.dns.mode,
+                disabled = traffic.dns.mode == DnsPolicyMode.DISABLED || managedDns.disabled,
+                transport = if (traffic.dns.mode == DnsPolicyMode.CUSTOM) {
+                    CustomDnsTransport.VPN
+                } else {
+                    null
+                },
+            )
+        }
 
         val tunAddresses = allAppliedAddresses
             .filter { !ipv6Suppressed || it.address.version == 4 }
@@ -155,15 +244,101 @@ internal object MultiNetworkRouting {
                     { it.address.toString() },
                 ),
             )
+        val exclusions = resolveExclusions(
+            configured = traffic.exclusions,
+            physicalLanPrefixes = physicalLanPrefixes,
+            dns = dns,
+            conflicts = conflicts,
+        )
+        // Reachability was decided against the VPN route table only. A VPN-transported DNS server
+        // that the final exclusion set also bypasses can never be answered through the tunnel, so it
+        // must not be presented as an installed resolver. SYSTEM_NETWORK servers are deliberately
+        // excluded and never traverse the tunnel; dropping them would discard the user's choice.
+        val effectiveDns = applyDnsExclusions(dns, exclusions, conflicts)
+        val relevantExclusions = exclusions.filter { excluded ->
+            tunRoutes.any { route -> route.overlaps(excluded) }
+        }.distinct()
+        // Android selects between VPN routes and exclusions by longest-prefix match regardless of
+        // which list a prefix came from. A user exclusion that is broader than a VPN route (for
+        // example an excluded /16 containing an included /24) therefore loses to the more specific
+        // VPN route: the packet still enters the TUN and is then dropped by the exclusion check,
+        // which black-holes it. Clip every exclusion to the VPN routes it actually covers so both
+        // the system exclusion path and the packet dispatcher describe the same effective coverage.
+        val systemExclusions = if (supportsRouteExclusion) {
+            relevantExclusions.flatMap { excluded ->
+                tunRoutes.mapNotNull { route ->
+                    when {
+                        route.contains(excluded.address) -> excluded
+                        excluded.contains(route.address) -> route
+                        else -> null
+                    }
+                }
+            }.distinct()
+        } else {
+            emptyList()
+        }
+        var routeExpansionDescription: RoutingConflictDescription? = null
+        // Each installation path is counted against the exact prefixes it hands to Android:
+        // API 33+ installs the VPN routes plus the clipped system exclusions, while older versions
+        // install only the expanded CIDR difference.
+        var routeExpansionError: String? = when {
+            supportsRouteExclusion && tunRoutes.size + systemExclusions.size > MAX_TUN_ROUTE_PREFIXES -> {
+                routeExpansionDescription = RoutingConflictDescription.ROUTE_EXPANSION_TOTAL_LIMIT
+                "VPN routes and exclusions exceed the Android route limit"
+            }
+            else -> null
+        }
+        val installedRoutes = if (routeExpansionError != null) {
+            emptyList()
+        } else if (supportsRouteExclusion) {
+            tunRoutes
+        } else {
+            buildList {
+                for (route in tunRoutes) {
+                    when (
+                        val difference = cidrDifference(
+                            source = route,
+                            exclusions = relevantExclusions,
+                            maximumPrefixes = (MAX_TUN_ROUTE_PREFIXES - size).coerceAtLeast(0),
+                        )
+                    ) {
+                        is CidrDifferenceResult.Success -> addAll(difference.prefixes)
+                        CidrDifferenceResult.LimitExceeded -> {
+                            routeExpansionError = "Route exclusions exceed the Android route limit"
+                            routeExpansionDescription = RoutingConflictDescription.ROUTE_EXPANSION_DIFFERENCE_LIMIT
+                            clear()
+                            break
+                        }
+                    }
+                }
+            }.distinct()
+        }
         val tun = TunSpecification(
             addresses = tunAddresses,
             routes = tunRoutes,
-            dnsServers = dns.servers,
-            dnsDomain = dns.domain,
+            dnsServers = effectiveDns.servers,
+            dnsDomain = effectiveDns.domain,
             mtu = minimumMtu,
             mtuClampedForIpv6 = false,
             ipv6Suppressed = ipv6Suppressed,
+            applicationRouting = applicationRouting,
+            installedRoutes = installedRoutes,
+            excludeRoutes = systemExclusions,
+            excludedPrefixes = exclusions,
+            routeExpansionError = routeExpansionError,
+            mtuUpperBound = mtuLimit.value,
+            dnsMode = effectiveDns.mode,
+            dnsTransport = effectiveDns.transport,
         )
+        if (routeExpansionError != null) {
+            conflicts += conflict(
+                key = "policy:route-exclusions",
+                kind = RoutingConflictKind.EXCLUSION_EXPANSION_LIMIT,
+                prefixLabel = routeExpansionError.orEmpty(),
+                networkIds = emptyList(),
+                description = routeExpansionDescription,
+            )
+        }
 
         val networks = prepared.map { network ->
             val routes = mutableListOf<NetworkRoute>()
@@ -176,15 +351,22 @@ internal object MultiNetworkRouting {
                 val ruleKey = MultiNetworkRouteRules.routeKey(claim.prefix)
                 val conflictKey = prefixConflictKeys[claim.prefix]
                     ?: ruleKey.takeIf { normalizedRules.containsKey(it) }
-                if (!seenRoutes.add(RouteOutputKey(claim.prefix, claim.gateway, claim.derived))) {
+                if (!seenRoutes.add(RouteOutputKey(claim.prefix, claim.gateway, claim.derived, claim.source, claim.customId))) {
                     continue
                 }
                 routes += NetworkRoute(
                     prefix = claim.prefix,
                     gateway = claim.gateway,
-                    applied = applied,
+                    applied = applied && (!ipv6Suppressed || claim.prefix.version == 4),
                     derived = claim.derived,
                     conflictKey = conflictKey,
+                    source = claim.source,
+                    note = claim.note,
+                    suppressedReason = if (applied && ipv6Suppressed && claim.prefix.version == 6) {
+                        "IPv6 suppressed by the effective TUN MTU"
+                    } else {
+                        null
+                    },
                 )
             }
             NetworkRouting(
@@ -192,7 +374,13 @@ internal object MultiNetworkRouting {
                 networkIdLong = network.networkIdLong,
                 name = network.name,
                 mtu = network.mtu,
-                addresses = addressResolution.addressOutputs.getValue(network.networkId),
+                addresses = addressResolution.addressOutputs.getValue(network.networkId).map { address ->
+                    if (ipv6Suppressed && address.applied && address.address.version == 6) {
+                        address.copy(applied = false, suppressedReason = "IPv6 suppressed by the effective TUN MTU")
+                    } else {
+                        address
+                    }
+                },
                 routes = routes,
                 multicast = network.multicast,
                 dnsServers = network.dnsServers,
@@ -213,10 +401,362 @@ internal object MultiNetworkRouting {
             networks = networks,
             conflicts = stableConflicts,
             tun = tun,
-            dns = dns,
+            dns = effectiveDns,
             rules = normalizedRules,
             lookup = lookup,
+            excludedPrefixes = exclusions,
         )
+    }
+
+    private data class AdvancedInput(
+        val configs: List<NetworkConfig>,
+        val conflicts: List<RoutingConflict>,
+    )
+
+    private fun prepareAdvancedConfigs(
+        configs: List<NetworkConfig>,
+        traffic: TrafficRoutingConfig,
+    ): AdvancedInput {
+        val conflicts = mutableListOf<RoutingConflict>()
+        val activeConfigs = configs.filter { it.status == 1 }
+            .associateBy { networkIdHex(it.networkId) }
+        val policies = traffic.networkPolicies.mapNotNull { (rawId, policy) ->
+            normalizeTrafficNetworkId(rawId).value?.let { it to policy }
+        }.toMap()
+        val duplicateRouteKeys = traffic.customRoutes.mapNotNull(CustomRoute::duplicateKey)
+            .groupingBy { it }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+        val duplicateIds = traffic.customRoutes.asSequence()
+            .map(CustomRoute::id)
+            .filter(String::isNotBlank)
+            .groupingBy { it }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+        val customByNetwork = mutableMapOf<String, MutableList<RouteConfig>>()
+
+        for (route in traffic.customRoutes) {
+            if (!route.enabled) continue
+            val networkId = normalizeTrafficNetworkId(route.networkId).value
+            val prefixText = normalizeCidr(route.destination).value
+            val prefix = prefixText?.let { IpPrefix.parse(it) }
+            val duplicateKey = route.duplicateKey()
+            val conflictKey = "custom:${route.id.ifBlank { prefixText.orEmpty() }}"
+            if (route.id.isBlank() || route.id in duplicateIds || duplicateKey in duplicateRouteKeys) {
+                conflicts += conflict(
+                    key = conflictKey,
+                    kind = RoutingConflictKind.CUSTOM_ROUTE_DUPLICATE,
+                    prefixLabel = prefixText ?: route.destination,
+                    networkIds = listOfNotNull(networkId),
+                )
+                continue
+            }
+            if (networkId == null || prefix == null || prefix.isDefault) {
+                conflicts += conflict(
+                    key = conflictKey,
+                    kind = RoutingConflictKind.CUSTOM_ROUTE_INVALID,
+                    prefixLabel = route.destination,
+                    networkIds = listOfNotNull(networkId),
+                )
+                continue
+            }
+            val config = activeConfigs[networkId]
+            if (config == null) {
+                conflicts += conflict(
+                    key = conflictKey,
+                    kind = RoutingConflictKind.CUSTOM_ROUTE_INVALID,
+                    prefixLabel = "$prefix: selected network is not currently authorized",
+                    networkIds = listOf(networkId),
+                    description = RoutingConflictDescription.CUSTOM_ROUTE_NETWORK_UNAUTHORIZED,
+                    descriptionArguments = listOf(prefix.toString()),
+                )
+                continue
+            }
+            val policy = policies[networkId] ?: NetworkTrafficPolicy()
+            val onLinkPrefixes = buildList {
+                if (policy.acceptManagedAddresses) {
+                    config.addresses.forEach { address ->
+                        IpPrefix.parse(address.address, address.prefix)?.let(::add)
+                    }
+                }
+                config.routes.filter { routeConfig ->
+                    val routePrefix = IpPrefix.parse(routeConfig.address, routeConfig.prefix)
+                    routeConfig.gateway.isNullOrBlank() && routePrefix != null &&
+                        !routePrefix.isDefault && routeAcceptedByPolicy(policy, routePrefix)
+                }.forEach { routeConfig ->
+                    IpPrefix.parse(routeConfig.address, routeConfig.prefix)?.let(::add)
+                }
+            }
+            val hasFamilyAddress = policy.acceptManagedAddresses && config.addresses.any { address ->
+                IpAddress.parse(address.address)?.version == prefix.version
+            }
+            val gatewayText = route.nextHop?.takeIf(String::isNotBlank)
+            val gateway = gatewayText?.let { normalizeIpAddress(it).value?.let(IpAddress::parse) }
+            val reachable = when {
+                !hasFamilyAddress -> false
+                gatewayText != null -> gateway != null && gateway.version == prefix.version &&
+                    onLinkPrefixes.any { it.contains(gateway) }
+                else -> onLinkPrefixes.any { onLink ->
+                    onLink.version == prefix.version && onLink.contains(prefix.address) &&
+                        prefix.prefixLength >= onLink.prefixLength
+                }
+            }
+            if (!reachable) {
+                conflicts += conflict(
+                    key = conflictKey,
+                    kind = if (gatewayText != null) RoutingConflictKind.CUSTOM_ROUTE_UNREACHABLE_NEXT_HOP
+                    else RoutingConflictKind.CUSTOM_ROUTE_INVALID,
+                    prefixLabel = when {
+                        !hasFamilyAddress -> "$prefix: network has no accepted address in this family"
+                        gatewayText != null -> "$prefix via ${gatewayText}: next hop is not on-link"
+                        else -> "$prefix: destination is not on-link and has no next hop"
+                    },
+                    networkIds = listOf(networkId),
+                    description = when {
+                        !hasFamilyAddress -> RoutingConflictDescription.CUSTOM_ROUTE_NO_FAMILY_ADDRESS
+                        gatewayText != null -> RoutingConflictDescription.CUSTOM_ROUTE_NEXT_HOP_UNREACHABLE
+                        else -> RoutingConflictDescription.CUSTOM_ROUTE_DESTINATION_UNREACHABLE
+                    },
+                    descriptionArguments = when {
+                        !hasFamilyAddress -> listOf(prefix.toString())
+                        gatewayText != null -> listOf(prefix.toString(), gatewayText)
+                        else -> listOf(prefix.toString())
+                    },
+                )
+                continue
+            }
+            customByNetwork.getOrPut(networkId) { mutableListOf() } += RouteConfig(
+                address = prefix.address.toString(),
+                prefix = prefix.prefixLength,
+                gateway = gateway?.toString(),
+                source = RouteSource.CLIENT_CUSTOM,
+                customId = route.id,
+                note = route.note.take(MAX_CUSTOM_ROUTE_NOTE_LENGTH),
+            )
+        }
+
+        val prepared = configs.map { config ->
+            val networkId = networkIdHex(config.networkId)
+            val policy = policies[networkId] ?: NetworkTrafficPolicy()
+            val addresses = if (policy.acceptManagedAddresses) {
+                config.addresses
+            } else {
+                config.addresses.forEach { address ->
+                    conflicts += conflict(
+                        key = "policy:address:$networkId:${address.address}/${address.prefix}",
+                        kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
+                        prefixLabel = "${address.address}/${address.prefix}: ignored by client policy",
+                        networkIds = listOf(networkId),
+                        description = RoutingConflictDescription.CLIENT_POLICY_ADDRESS_SUPPRESSED,
+                        descriptionArguments = listOf("${address.address}/${address.prefix}"),
+                    )
+                }
+                emptyList()
+            }
+            val acceptedRoutes = config.routes.filter { route ->
+                val prefix = IpPrefix.parse(route.address, route.prefix)
+                if (prefix == null) return@filter true
+                val accepted = routeAcceptedByPolicy(policy, prefix)
+                if (!accepted) {
+                    conflicts += conflict(
+                        key = "policy:route:$networkId:$prefix",
+                        kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
+                        prefixLabel = "$prefix: ignored by client policy",
+                        networkIds = listOf(networkId),
+                        description = RoutingConflictDescription.CLIENT_POLICY_ROUTE_SUPPRESSED,
+                        descriptionArguments = listOf(prefix.toString()),
+                    )
+                }
+                accepted
+            }
+            val dnsModeUsesManaged = traffic.dns.mode == DnsPolicyMode.AUTOMATIC ||
+                traffic.dns.mode == DnsPolicyMode.NETWORK
+            val dnsServers = when {
+                !policy.acceptManagedDns || !dnsModeUsesManaged -> {
+                    if (config.dnsServers.isNotEmpty() && !policy.acceptManagedDns) {
+                        conflicts += conflict(
+                            key = "policy:dns:$networkId",
+                            kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
+                            prefixLabel = "Managed DNS ignored by client policy",
+                            networkIds = listOf(networkId),
+                            description = RoutingConflictDescription.CLIENT_POLICY_DNS_SUPPRESSED,
+                        )
+                    }
+                    emptyList()
+                }
+                else -> config.dnsServers
+            }
+            config.copy(
+                addresses = addresses,
+                routes = acceptedRoutes + customByNetwork[networkId].orEmpty(),
+                dnsServers = dnsServers,
+            )
+        }.toMutableList()
+
+        if (traffic.dns.mode == DnsPolicyMode.CUSTOM &&
+            traffic.dns.customTransport == CustomDnsTransport.VPN
+        ) {
+            val networkId = normalizeTrafficNetworkId(traffic.dns.networkId.orEmpty()).value
+            val servers = parseCustomDns(traffic.dns, conflicts)
+            val target = prepared.indexOfFirst { networkIdHex(it.networkId) == networkId }
+            if (networkId == null || target < 0 || servers.isEmpty()) {
+                conflicts += conflict(
+                    key = "policy:dns:custom",
+                    kind = RoutingConflictKind.CUSTOM_DNS_UNREACHABLE,
+                    prefixLabel = "Custom DNS requires a network, valid servers, and an authorized network configuration",
+                    networkIds = listOfNotNull(networkId),
+                    description = RoutingConflictDescription.CUSTOM_DNS_UNREACHABLE,
+                )
+            } else {
+                prepared[target] = prepared[target].copy(
+                    dnsServers = servers.map(IpAddress::toString),
+                    dnsDomain = normalizeDnsDomain(traffic.dns.customDomain, conflicts),
+                )
+            }
+        }
+        return AdvancedInput(prepared, conflicts)
+    }
+
+    private fun routeAcceptedByPolicy(policy: NetworkTrafficPolicy, prefix: IpPrefix): Boolean {
+        if (prefix.isDefault) {
+            return if (prefix.version == 4) policy.acceptIpv4DefaultRoute else policy.acceptIpv6DefaultRoute
+        }
+        return when (policy.managedRouteDecisions[prefix.toString()]) {
+            ManagedRouteDecision.USE -> true
+            ManagedRouteDecision.IGNORE -> false
+            null -> policy.acceptManagedRoutes
+        }
+    }
+
+    private fun parseCustomDns(policy: DnsPolicy, conflicts: MutableList<RoutingConflict>): List<IpAddress> {
+        if (policy.customServers.isEmpty() || policy.customServers.size > MAX_CUSTOM_DNS_SERVERS) {
+            conflicts += conflict(
+                key = "policy:dns:custom:count",
+                kind = RoutingConflictKind.INVALID_DNS,
+                prefixLabel = "Custom DNS requires between 1 and $MAX_CUSTOM_DNS_SERVERS servers",
+                networkIds = emptyList(),
+                description = RoutingConflictDescription.CUSTOM_DNS_SERVER_COUNT,
+                descriptionArguments = listOf(MAX_CUSTOM_DNS_SERVERS.toString()),
+            )
+            return emptyList()
+        }
+        var allValid = true
+        val servers = policy.customServers.mapNotNull { raw ->
+            val normalized = normalizeIpAddress(raw)
+            val address = normalized.value?.let(IpAddress::parse)
+            if (address == null) {
+                allValid = false
+                conflicts += conflict(
+                    key = "policy:dns:custom:$raw",
+                    kind = RoutingConflictKind.INVALID_DNS,
+                    prefixLabel = "$raw: invalid custom DNS address",
+                    networkIds = emptyList(),
+                    description = RoutingConflictDescription.CUSTOM_DNS_INVALID_ADDRESS,
+                    descriptionArguments = listOf(raw),
+                )
+            }
+            address
+        }.distinct()
+        return servers.takeIf { allValid && it.isNotEmpty() }.orEmpty()
+    }
+
+    private fun normalizeDnsDomain(domain: String, conflicts: MutableList<RoutingConflict>): String {
+        val normalized = domain.trim().trimEnd('.').lowercase()
+        if (normalized.isEmpty()) return ""
+        val valid = normalized.length <= 253 && normalized.split('.').all { label ->
+            label.length in 1..63 && label.firstOrNull()?.let { it.isLetterOrDigit() } == true &&
+                label.lastOrNull()?.let { it.isLetterOrDigit() } == true &&
+                label.all { it.isLetterOrDigit() || it == '-' }
+        }
+        if (valid) return normalized
+        conflicts += conflict(
+            key = "policy:dns:custom:domain",
+            kind = RoutingConflictKind.INVALID_DNS,
+            prefixLabel = "Custom DNS search domain is invalid",
+            networkIds = emptyList(),
+            description = RoutingConflictDescription.CUSTOM_DNS_INVALID_DOMAIN,
+        )
+        return ""
+    }
+
+    /**
+     * Drops VPN-transported DNS servers whose addresses the final exclusion set bypasses.
+     *
+     * The exclusion set is applied to the TUN route table and to packet dispatch, so a resolver
+     * inside an excluded prefix is unreachable through the tunnel even though its managed route
+     * exists. Servers sent through the physical system network are intentionally excluded and are
+     * left untouched.
+     */
+    private fun applyDnsExclusions(
+        dns: DnsSelection,
+        exclusions: List<IpPrefix>,
+        conflicts: MutableList<RoutingConflict>,
+    ): DnsSelection {
+        if (dns.transport == CustomDnsTransport.SYSTEM_NETWORK) return dns
+        if (dns.servers.isEmpty() || exclusions.isEmpty()) return dns
+
+        val reachable = dns.servers.filterNot { server -> exclusions.any { it.contains(server) } }
+        if (reachable.size == dns.servers.size) return dns
+
+        val excludedServers = dns.servers.filter { server -> exclusions.any { it.contains(server) } }
+        excludedServers.forEach { server ->
+            conflicts += conflict(
+                key = "dns:excluded:$server",
+                kind = RoutingConflictKind.DNS_CONFLICT,
+                prefixLabel = "DNS $server",
+                networkIds = listOfNotNull(dns.networkId),
+                description = RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY,
+                descriptionArguments = listOf(server.toString()),
+            )
+        }
+        // A profile is installed as a single unit. Dropping only part of it would silently leave
+        // Android with a resolver list the user did not choose; a partially excluded profile is
+        // disabled rather than installed with fewer servers.
+        return dns.copy(servers = emptyList(), disabled = true)
+    }
+
+    private fun resolveExclusions(
+        configured: RouteExclusionConfig,
+        physicalLanPrefixes: List<IpPrefix>,
+        dns: DnsSelection,
+        conflicts: MutableList<RoutingConflict>,
+    ): List<IpPrefix> {
+        val prefixes = mutableListOf<IpPrefix>()
+        configured.cidrs.forEach { raw ->
+            val normalized = normalizeCidr(raw).value
+            val prefix = normalized?.let { IpPrefix.parse(it) }
+            if (prefix == null) {
+                conflicts += conflict(
+                    key = "policy:exclude:$raw",
+                    kind = RoutingConflictKind.INVALID_LOCAL_POLICY,
+                    prefixLabel = "$raw: invalid exclusion CIDR",
+                    networkIds = emptyList(),
+                    description = RoutingConflictDescription.INVALID_EXCLUSION_CIDR,
+                    descriptionArguments = listOf(raw),
+                )
+            } else {
+                prefixes += prefix
+            }
+        }
+        if (configured.excludePhysicalLan) {
+            if (physicalLanPrefixes.isEmpty()) {
+                conflicts += conflict(
+                    key = "policy:exclude:physical-lan",
+                    kind = RoutingConflictKind.LOCAL_POLICY_SUPPRESSED,
+                    prefixLabel = "No current physical LAN prefix is available",
+                    networkIds = emptyList(),
+                    description = RoutingConflictDescription.PHYSICAL_LAN_UNAVAILABLE,
+                )
+            } else {
+                prefixes += physicalLanPrefixes
+            }
+        }
+        if (dns.mode == DnsPolicyMode.CUSTOM && dns.transport == CustomDnsTransport.SYSTEM_NETWORK) {
+            prefixes += dns.servers.map { IpPrefix.of(it, it.bitLength) ?: error("Validated DNS address") }
+        }
+        return prefixes.distinct()
     }
 
     private fun prepareNetwork(
@@ -266,6 +806,9 @@ internal object MultiNetworkRouting {
                     gatewayValid = true,
                     derived = false,
                     order = index,
+                    source = route.source,
+                    customId = route.customId,
+                    note = route.note,
                 )
                 return@forEachIndexed
             }
@@ -282,6 +825,9 @@ internal object MultiNetworkRouting {
                 gatewayValid = gatewayValid,
                 derived = false,
                 order = index,
+                source = route.source,
+                customId = route.customId,
+                note = route.note,
             )
         }
 
@@ -433,7 +979,9 @@ internal object MultiNetworkRouting {
         val prefixes = LinkedHashSet<IpPrefix>()
         appliedByNetwork[network.networkId].orEmpty().forEach { prefixes += it.prefix }
         effectiveRoutes.getValue(network.networkId).forEach { claim ->
-            if (claim.gateway == null && claim.gatewayValid) prefixes += claim.prefix
+            if (claim.gateway == null && claim.gatewayValid && claim.source == RouteSource.CONTROLLER) {
+                prefixes += claim.prefix
+            }
         }
         network.networkId to prefixes.toSet()
     }
@@ -451,7 +999,10 @@ internal object MultiNetworkRouting {
                 !claim.gatewayValid -> false
                 // A network cannot install a route for a family it has no applied address in.
                 !familyAvailable -> false
-                claim.gateway == null -> true
+                claim.gateway == null && claim.source == RouteSource.CONTROLLER -> true
+                claim.gateway == null -> onLinkPrefixes[networkId].orEmpty().any { onLink ->
+                    onLink.contains(claim.prefix.address) && claim.prefix.prefixLength >= onLink.prefixLength
+                }
                 else -> onLinkPrefixes[networkId].orEmpty().any { it.contains(claim.gateway) }
             }
             EvaluatedRouteClaim(claim, resolved, familyAvailable)
@@ -742,6 +1293,8 @@ internal object MultiNetworkRouting {
         kind: RoutingConflictKind,
         prefixLabel: String,
         networkIds: List<String>,
+        description: RoutingConflictDescription? = null,
+        descriptionArguments: List<String> = emptyList(),
     ): RoutingConflict = RoutingConflict(
         key = key,
         kind = kind,
@@ -749,6 +1302,8 @@ internal object MultiNetworkRouting {
         networkIds = networkIds.distinct().sorted(),
         resolvable = false,
         applied = false,
+        description = description,
+        descriptionArguments = descriptionArguments,
     )
 
     private fun invalid(
@@ -1086,6 +1641,9 @@ internal data class IpPrefix(
 
     fun contains(candidate: IpAddress): Boolean = candidate.isInPrefix(this)
 
+    fun overlaps(other: IpPrefix): Boolean =
+        version == other.version && (contains(other.address) || other.contains(address))
+
     override fun toString(): String = "$address/$prefixLength"
 
     companion object {
@@ -1136,6 +1694,36 @@ internal enum class RoutingConflictKind {
     ROUTE_RULE_UNRESOLVED,
     DNS_CONFLICT,
     INVALID_DNS,
+    LOCAL_POLICY_SUPPRESSED,
+    CUSTOM_ROUTE_INVALID,
+    CUSTOM_ROUTE_DUPLICATE,
+    CUSTOM_ROUTE_UNREACHABLE_NEXT_HOP,
+    DEFAULT_ROUTE_SELECTION_UNAVAILABLE,
+    CUSTOM_DNS_UNREACHABLE,
+    INVALID_LOCAL_POLICY,
+    EXCLUSION_EXPANSION_LIMIT,
+}
+
+internal enum class RoutingConflictDescription {
+    DEFAULT_ROUTE_UNAVAILABLE,
+    MANAGED_DNS_UNAVAILABLE,
+    CUSTOM_DNS_UNREACHABLE,
+    DNS_EXCLUDED_BY_LOCAL_POLICY,
+    CLIENT_POLICY_ADDRESS_SUPPRESSED,
+    CLIENT_POLICY_ROUTE_SUPPRESSED,
+    CLIENT_POLICY_DNS_SUPPRESSED,
+    CUSTOM_DNS_SERVER_COUNT,
+    CUSTOM_DNS_INVALID_ADDRESS,
+    CUSTOM_DNS_INVALID_DOMAIN,
+    INVALID_EXCLUSION_CIDR,
+    PHYSICAL_LAN_UNAVAILABLE,
+    INVALID_MTU_LIMIT,
+    ROUTE_EXPANSION_TOTAL_LIMIT,
+    ROUTE_EXPANSION_DIFFERENCE_LIMIT,
+    CUSTOM_ROUTE_NETWORK_UNAUTHORIZED,
+    CUSTOM_ROUTE_NO_FAMILY_ADDRESS,
+    CUSTOM_ROUTE_NEXT_HOP_UNREACHABLE,
+    CUSTOM_ROUTE_DESTINATION_UNREACHABLE,
 }
 
 internal data class RoutingConflict(
@@ -1146,6 +1734,8 @@ internal data class RoutingConflict(
     val resolvable: Boolean,
     val applied: Boolean,
     val selectedNetworkId: String? = null,
+    val description: RoutingConflictDescription? = null,
+    val descriptionArguments: List<String> = emptyList(),
 )
 
 internal data class NetworkAddress(
@@ -1153,6 +1743,7 @@ internal data class NetworkAddress(
     val prefixLength: Int,
     val applied: Boolean,
     val conflictKey: String? = null,
+    val suppressedReason: String? = null,
 )
 
 internal data class NetworkRoute(
@@ -1161,6 +1752,9 @@ internal data class NetworkRoute(
     val applied: Boolean,
     val derived: Boolean = false,
     val conflictKey: String? = null,
+    val source: RouteSource = RouteSource.CONTROLLER,
+    val note: String = "",
+    val suppressedReason: String? = null,
 )
 
 internal data class NetworkRouting(
@@ -1177,16 +1771,24 @@ internal data class NetworkRouting(
 
 internal data class TunSpecification(
     val addresses: List<IpAddressAssignment>,
+    /** Logical LPM routes. */
     val routes: List<IpPrefix>,
     val dnsServers: List<IpAddress>,
     val dnsDomain: String,
     val mtu: Int,
-    // Kept for source compatibility with the initial API contract. The plan never raises an
-    // advertised MTU, so this is always false.
     val mtuClampedForIpv6: Boolean,
-    // True when IPv6 would have been present but the merged MTU is below 1280. All IPv6
-    // addresses/routes are suppressed and IPv6 forwarding is disabled.
     val ipv6Suppressed: Boolean = false,
+    val applicationRouting: ApplicationRoutingResolution? = null,
+    /** Prefixes passed to addRoute; on API 26–32 these are the exact CIDR difference. */
+    val installedRoutes: List<IpPrefix> = routes,
+    /** API 33+ exclusions passed to VpnService.Builder.excludeRoute. */
+    val excludeRoutes: List<IpPrefix> = emptyList(),
+    /** Excluded destinations are also rejected by the packet dispatcher and old-view filter. */
+    val excludedPrefixes: List<IpPrefix> = emptyList(),
+    val routeExpansionError: String? = null,
+    val mtuUpperBound: Int? = null,
+    val dnsMode: DnsPolicyMode = DnsPolicyMode.AUTOMATIC,
+    val dnsTransport: CustomDnsTransport? = null,
 )
 
 internal data class DnsSelection(
@@ -1195,6 +1797,8 @@ internal data class DnsSelection(
     val domain: String,
     val candidates: List<String>,
     val disabled: Boolean,
+    val mode: DnsPolicyMode = DnsPolicyMode.AUTOMATIC,
+    val transport: CustomDnsTransport? = null,
 )
 
 internal data class OutboundRoute(
@@ -1209,6 +1813,7 @@ internal class MultiNetworkRoutingPlan private constructor(
     val dns: DnsSelection,
     val rules: Map<String, String>,
     private val lookup: RoutingLookup,
+    private val excludedPrefixes: List<IpPrefix>,
 ) {
     private val networksById = networks.associateBy(NetworkRouting::networkId)
 
@@ -1243,6 +1848,7 @@ internal class MultiNetworkRoutingPlan private constructor(
     fun routeOutbound(source: IpAddress, destination: IpAddress): OutboundRoute? {
         if (source.version != destination.version) return null
         if (tun.ipv6Suppressed && source.version == 6) return null
+        if (excludedPrefixes.any { it.contains(destination) }) return null
         if (source.isUnspecified || source.isMulticast || source.isBroadcast) return null
         val sourceOwners = lookup.exactAddressOwners[source].orEmpty()
         // Exact ownership wins even when another network treats the same address as a directed
@@ -1319,6 +1925,7 @@ internal class MultiNetworkRoutingPlan private constructor(
      */
     fun destinationOwner(destination: IpAddress): String? {
         if (tun.ipv6Suppressed && destination.version == 6) return null
+        if (excludedPrefixes.any { it.contains(destination) }) return null
         if (destination.isMulticast) return null
         val exact = lookup.exactAddressOwners[destination]
         if (!exact.isNullOrEmpty()) return exact.singleOrNull()
@@ -1341,6 +1948,7 @@ internal class MultiNetworkRoutingPlan private constructor(
         destinationMac: Long? = null,
     ): Boolean {
         if (tun.ipv6Suppressed && destination.version == 6) return false
+        if (excludedPrefixes.any { it.contains(destination) }) return false
         val routing = network(networkId) ?: return false
         if (destination.isBroadcast) {
             return routing.addresses.any { it.applied && it.address.version == 4 }
@@ -1372,6 +1980,7 @@ internal class MultiNetworkRoutingPlan private constructor(
             dns: DnsSelection,
             rules: Map<String, String>,
             lookup: RoutingLookup,
+            excludedPrefixes: List<IpPrefix> = emptyList(),
         ): MultiNetworkRoutingPlan = MultiNetworkRoutingPlan(
             networks = networks,
             conflicts = conflicts,
@@ -1379,6 +1988,7 @@ internal class MultiNetworkRoutingPlan private constructor(
             dns = dns,
             rules = rules,
             lookup = lookup,
+            excludedPrefixes = excludedPrefixes,
         )
     }
 }
@@ -1424,6 +2034,9 @@ private data class RouteClaim(
     val gatewayValid: Boolean,
     val derived: Boolean,
     val order: Int,
+    val source: RouteSource = RouteSource.CONTROLLER,
+    val customId: String? = null,
+    val note: String = "",
 )
 
 private data class EvaluatedRouteClaim(
@@ -1479,6 +2092,8 @@ private data class RouteOutputKey(
     val prefix: IpPrefix,
     val gateway: IpAddress?,
     val derived: Boolean,
+    val source: RouteSource,
+    val customId: String?,
 )
 
 private fun MutableList<String>.addIfMissing(value: String) {
@@ -1508,6 +2123,9 @@ private const val MIN_MTU = 576
 private const val MAX_MTU = 9000
 private const val DEFAULT_MTU = 2800
 private const val IPV6_MIN_MTU = 1280
+private const val MAX_TUN_ROUTE_PREFIXES = 256
+private const val MAX_CUSTOM_DNS_SERVERS = 4
+private const val MAX_CUSTOM_ROUTE_NOTE_LENGTH = 120
 
 private val IPV4_ALL_HOSTS = IpAddress.V4((224 shl 24) or 1)
 private val IPV6_ALL_NODES = IpAddress.parse("ff02::1") as IpAddress.V6

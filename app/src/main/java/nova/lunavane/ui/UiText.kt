@@ -12,6 +12,8 @@ import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
 import nova.lunavane.vpn.NetworkRecoveryPhase
 import nova.lunavane.vpn.PeerRole
+import nova.lunavane.vpn.RoutingConflict
+import nova.lunavane.vpn.RoutingConflictDescription
 import nova.lunavane.vpn.RoutingConflictKind
 import nova.lunavane.vpn.UnderlayTransport
 import nova.lunavane.ui.components.StatusTone
@@ -203,24 +205,60 @@ internal fun peerRoleLabel(role: PeerRole): String = when (role) {
     PeerRole.UNKNOWN -> stringResource(R.string.value_unknown)
 }
 
+private val routingConflictKindResources = mapOf(
+    RoutingConflictKind.DUPLICATE_ROUTE to R.string.conflict_kind_duplicate_route,
+    RoutingConflictKind.DEFAULT_ROUTE to R.string.conflict_kind_default_route,
+    RoutingConflictKind.ROUTE_OVERLAP to R.string.conflict_kind_route_overlap,
+    RoutingConflictKind.AMBIGUOUS_NEXT_HOP to R.string.conflict_kind_ambiguous_next_hop,
+    RoutingConflictKind.GATEWAY_UNRESOLVABLE to R.string.conflict_kind_gateway_unresolvable,
+    RoutingConflictKind.DUPLICATE_ADDRESS to R.string.conflict_kind_duplicate_address,
+    RoutingConflictKind.INVALID_ROUTE to R.string.conflict_kind_invalid_route,
+    RoutingConflictKind.INVALID_ADDRESS to R.string.conflict_kind_invalid_address,
+    RoutingConflictKind.INVALID_GATEWAY to R.string.conflict_kind_invalid_gateway,
+    RoutingConflictKind.ROUTE_RULE_UNRESOLVED to R.string.conflict_kind_route_rule_unresolved,
+    RoutingConflictKind.DNS_CONFLICT to R.string.conflict_kind_dns_conflict,
+    RoutingConflictKind.INVALID_DNS to R.string.conflict_kind_invalid_dns,
+    RoutingConflictKind.LOCAL_POLICY_SUPPRESSED to R.string.conflict_kind_client_policy,
+    RoutingConflictKind.CUSTOM_ROUTE_INVALID to R.string.conflict_kind_custom_route_invalid,
+    RoutingConflictKind.CUSTOM_ROUTE_DUPLICATE to R.string.conflict_kind_custom_route_duplicate,
+    RoutingConflictKind.CUSTOM_ROUTE_UNREACHABLE_NEXT_HOP to R.string.conflict_kind_custom_route_unreachable,
+    RoutingConflictKind.DEFAULT_ROUTE_SELECTION_UNAVAILABLE to R.string.conflict_kind_default_route_unavailable,
+    RoutingConflictKind.CUSTOM_DNS_UNREACHABLE to R.string.conflict_kind_custom_dns_unreachable,
+    RoutingConflictKind.INVALID_LOCAL_POLICY to R.string.conflict_kind_invalid_local_policy,
+    RoutingConflictKind.EXCLUSION_EXPANSION_LIMIT to R.string.conflict_kind_exclusion_limit,
+)
+
 @Composable
 internal fun routingConflictKindLabel(kind: RoutingConflictKind): String = stringResource(
-    when (kind) {
-        RoutingConflictKind.DUPLICATE_ROUTE -> R.string.conflict_kind_duplicate_route
-        RoutingConflictKind.DEFAULT_ROUTE -> R.string.conflict_kind_default_route
-        RoutingConflictKind.ROUTE_OVERLAP -> R.string.conflict_kind_route_overlap
-        RoutingConflictKind.AMBIGUOUS_NEXT_HOP -> R.string.conflict_kind_ambiguous_next_hop
-        RoutingConflictKind.GATEWAY_UNRESOLVABLE -> R.string.conflict_kind_gateway_unresolvable
-        RoutingConflictKind.DUPLICATE_ADDRESS -> R.string.conflict_kind_duplicate_address
-        RoutingConflictKind.INVALID_ROUTE -> R.string.conflict_kind_invalid_route
-        RoutingConflictKind.INVALID_ADDRESS -> R.string.conflict_kind_invalid_address
-        RoutingConflictKind.INVALID_GATEWAY -> R.string.conflict_kind_invalid_gateway
-        RoutingConflictKind.ROUTE_RULE_UNRESOLVED -> R.string.conflict_kind_route_rule_unresolved
-        RoutingConflictKind.DNS_CONFLICT -> R.string.conflict_kind_dns_conflict
-        RoutingConflictKind.INVALID_DNS -> R.string.conflict_kind_invalid_dns
-        else -> R.string.conflict_kind_other
-    },
+    routingConflictKindResources[kind] ?: R.string.conflict_kind_other,
 )
+
+@Composable
+internal fun routingConflictDescription(conflict: RoutingConflict): String {
+    val resource = when (conflict.description) {
+        RoutingConflictDescription.DEFAULT_ROUTE_UNAVAILABLE -> R.string.conflict_description_default_route_unavailable
+        RoutingConflictDescription.MANAGED_DNS_UNAVAILABLE -> R.string.conflict_description_managed_dns_unavailable
+        RoutingConflictDescription.CUSTOM_DNS_UNREACHABLE -> R.string.conflict_description_custom_dns_unreachable
+        RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY -> R.string.conflict_description_dns_excluded_by_local_policy
+        RoutingConflictDescription.CLIENT_POLICY_ADDRESS_SUPPRESSED -> R.string.conflict_description_policy_address_suppressed
+        RoutingConflictDescription.CLIENT_POLICY_ROUTE_SUPPRESSED -> R.string.conflict_description_policy_route_suppressed
+        RoutingConflictDescription.CLIENT_POLICY_DNS_SUPPRESSED -> R.string.conflict_description_policy_dns_suppressed
+        RoutingConflictDescription.CUSTOM_DNS_SERVER_COUNT -> R.string.conflict_description_custom_dns_server_count
+        RoutingConflictDescription.CUSTOM_DNS_INVALID_ADDRESS -> R.string.conflict_description_custom_dns_invalid_address
+        RoutingConflictDescription.CUSTOM_DNS_INVALID_DOMAIN -> R.string.conflict_description_custom_dns_invalid_domain
+        RoutingConflictDescription.INVALID_EXCLUSION_CIDR -> R.string.conflict_description_invalid_exclusion_cidr
+        RoutingConflictDescription.PHYSICAL_LAN_UNAVAILABLE -> R.string.conflict_description_physical_lan_unavailable
+        RoutingConflictDescription.INVALID_MTU_LIMIT -> R.string.conflict_description_invalid_mtu_limit
+        RoutingConflictDescription.ROUTE_EXPANSION_TOTAL_LIMIT -> R.string.conflict_description_route_expansion_total_limit
+        RoutingConflictDescription.ROUTE_EXPANSION_DIFFERENCE_LIMIT -> R.string.conflict_description_route_expansion_difference_limit
+        RoutingConflictDescription.CUSTOM_ROUTE_NETWORK_UNAUTHORIZED -> R.string.conflict_description_custom_route_network_unauthorized
+        RoutingConflictDescription.CUSTOM_ROUTE_NO_FAMILY_ADDRESS -> R.string.conflict_description_custom_route_no_family_address
+        RoutingConflictDescription.CUSTOM_ROUTE_NEXT_HOP_UNREACHABLE -> R.string.conflict_description_custom_route_next_hop_unreachable
+        RoutingConflictDescription.CUSTOM_ROUTE_DESTINATION_UNREACHABLE -> R.string.conflict_description_custom_route_destination_unreachable
+        null -> return conflict.prefixLabel.ifBlank { conflict.key }
+    }
+    return stringResource(resource, *conflict.descriptionArguments.toTypedArray())
+}
 
 @Composable
 internal fun moonOperationLabel(operation: MoonOperation): String = when (operation.type) {

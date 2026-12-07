@@ -180,6 +180,18 @@ internal object NetworkProfileStore {
         enabledNetworksMigrated: Boolean = true,
         removedIds: Set<String> = emptySet(),
     ): Boolean {
+        val editor = preferences.edit()
+        stage(editor, state, migrationComplete, enabledNetworksMigrated, removedIds)
+        return editor.commit()
+    }
+
+    internal fun stage(
+        editor: android.content.SharedPreferences.Editor,
+        state: NetworkProfileState,
+        migrationComplete: Boolean = true,
+        enabledNetworksMigrated: Boolean = true,
+        removedIds: Set<String> = emptySet(),
+    ) {
         val normalizedProfiles = state.profiles.mapNotNull { profile ->
             normalizeNetworkId(profile.networkId)?.let { id -> profile.copy(networkId = id) }
         }.distinctBy(SavedNetwork::networkId)
@@ -202,7 +214,6 @@ internal object NetworkProfileStore {
                 .toSet(),
             routeRules = normalizedRouteRules,
         )
-        val editor = preferences.edit()
         editor.putStringSet(KEY_NETWORK_IDS, normalizedState.profiles.map(SavedNetwork::networkId).toSet())
         editor.putString(KEY_NETWORK_ORDER, normalizedState.profiles.joinToString(",", transform = SavedNetwork::networkId))
         editor.putString(KEY_SELECTED_NETWORK_ID, normalizedState.selectedNetworkId)
@@ -221,7 +232,6 @@ internal object NetworkProfileStore {
             editor.remove(profileKey(id, "created"))
             editor.remove(profileKey(id, "lastUsed"))
         }
-        return editor.commit()
     }
 
     private fun encodeRouteRules(rules: Map<String, String>): String = rules.entries
