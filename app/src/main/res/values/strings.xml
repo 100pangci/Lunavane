@@ -105,7 +105,8 @@
     <string name="traffic_dns_servers">DNS server IP addresses, comma separated</string>
     <string name="traffic_dns_search_domain">Search domain (optional)</string>
     <string name="traffic_dns_vpn_transport">Send DNS through the selected ZeroTier network</string>
-    <string name="traffic_dns_system_transport">Use the Android system network for DNS</string>
+    <string name="traffic_dns_system_transport">Use the system network directly for DNS</string>
+    <string name="traffic_dns_system_transport_hint">These addresses are only kept outside the VPN tunnel. Android will keep using the Wi-Fi or mobile network DNS servers; these addresses are not installed as resolvers.</string>
     <string name="traffic_mtu_title">Tunnel MTU</string>
     <string name="traffic_mtu_cap">Maximum MTU</string>
     <string name="traffic_mtu_automatic">Automatic</string>
@@ -444,6 +445,7 @@
     <string name="conflict_description_default_route_unavailable">%1$s: selected network has no usable default route</string>
     <string name="conflict_description_managed_dns_unavailable">Selected network has no available managed DNS profile</string>
     <string name="conflict_description_custom_dns_unreachable">Custom DNS requires a network, valid servers, and an authorized network configuration</string>
+    <string name="conflict_description_dns_excluded_by_local_policy">%1$s: DNS server is bypassed by a route exclusion and cannot be reached through the VPN</string>
     <string name="conflict_description_policy_address_suppressed">%1$s: ignored by client policy</string>
     <string name="conflict_description_policy_route_suppressed">%1$s: ignored by client policy</string>
     <string name="conflict_description_policy_dns_suppressed">Managed DNS ignored by client policy</string>

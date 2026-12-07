@@ -239,6 +239,7 @@ internal fun routingConflictDescription(conflict: RoutingConflict): String {
         RoutingConflictDescription.DEFAULT_ROUTE_UNAVAILABLE -> R.string.conflict_description_default_route_unavailable
         RoutingConflictDescription.MANAGED_DNS_UNAVAILABLE -> R.string.conflict_description_managed_dns_unavailable
         RoutingConflictDescription.CUSTOM_DNS_UNREACHABLE -> R.string.conflict_description_custom_dns_unreachable
+        RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY -> R.string.conflict_description_dns_excluded_by_local_policy
         RoutingConflictDescription.CLIENT_POLICY_ADDRESS_SUPPRESSED -> R.string.conflict_description_policy_address_suppressed
         RoutingConflictDescription.CLIENT_POLICY_ROUTE_SUPPRESSED -> R.string.conflict_description_policy_route_suppressed
         RoutingConflictDescription.CLIENT_POLICY_DNS_SUPPRESSED -> R.string.conflict_description_policy_dns_suppressed

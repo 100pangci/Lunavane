@@ -1838,6 +1838,21 @@ class ZeroTierVpnService : VpnService() {
         var applyError: String? = null
         var newLink: TunLink? = null
         val old = appliedTun
+        // A plan the planner rejected for exceeding Android's route limit has no installed routes.
+        // Establishing it would tear down a working tunnel and replace it with one that captures
+        // nothing (or the wrong traffic), so refuse it before touching VpnService.Builder and keep
+        // the old TUN. The planner already recorded the conflict; the previous plan stays published.
+        if (planRejectedByRouteLimit(plan.tun)) {
+            val blocked = plan.tun.routeExpansionError
+            synchronized(tunOutputLock) {
+                synchronized(lifecycleLock) {
+                    if (!isCurrentCore(session, handle)) return
+                    if (routingRevision == inputs.revision) publishNetworks(plan, old, blocked, session)
+                }
+            }
+            scheduleNotificationUpdate(session)
+            return
+        }
         // Only the config executor calls establish. Do not hold a service lock across Binder.
         val selected = try {
             when {

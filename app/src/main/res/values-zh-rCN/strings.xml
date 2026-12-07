@@ -105,7 +105,8 @@
     <string name="traffic_dns_servers">DNS 服务器 IP 地址，使用逗号分隔</string>
     <string name="traffic_dns_search_domain">搜索域（可选）</string>
     <string name="traffic_dns_vpn_transport">通过选定的 ZeroTier 网络发送 DNS</string>
-    <string name="traffic_dns_system_transport">使用 Android 系统网络发送 DNS</string>
+    <string name="traffic_dns_system_transport">直接使用系统网络发送 DNS</string>
+    <string name="traffic_dns_system_transport_hint">这些地址只用于把它们排除在 VPN 隧道之外。Android 仍会使用 Wi-Fi 或移动网络的 DNS 服务器；这些地址不会作为解析器安装。</string>
     <string name="traffic_mtu_title">隧道 MTU</string>
     <string name="traffic_mtu_cap">MTU 上限</string>
     <string name="traffic_mtu_automatic">自动</string>
@@ -443,6 +444,7 @@
     <string name="conflict_description_default_route_unavailable">%1$s：所选网络没有可用的默认路由</string>
     <string name="conflict_description_managed_dns_unavailable">所选网络没有可用的托管 DNS 配置</string>
     <string name="conflict_description_custom_dns_unreachable">自定义 DNS 需要有效的服务器、网络和已授权网络配置</string>
+    <string name="conflict_description_dns_excluded_by_local_policy">%1$s：DNS 服务器被路由排除项绕过，无法经 VPN 访问</string>
     <string name="conflict_description_policy_address_suppressed">%1$s：已按客户端策略忽略</string>
     <string name="conflict_description_policy_route_suppressed">%1$s：已按客户端策略忽略</string>
     <string name="conflict_description_policy_dns_suppressed">已按客户端策略忽略托管 DNS</string>

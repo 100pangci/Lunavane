@@ -250,12 +250,39 @@ internal object MultiNetworkRouting {
             dns = dns,
             conflicts = conflicts,
         )
+        // Reachability was decided against the VPN route table only. A VPN-transported DNS server
+        // that the final exclusion set also bypasses can never be answered through the tunnel, so it
+        // must not be presented as an installed resolver. SYSTEM_NETWORK servers are deliberately
+        // excluded and never traverse the tunnel; dropping them would discard the user's choice.
+        val effectiveDns = applyDnsExclusions(dns, exclusions, conflicts)
         val relevantExclusions = exclusions.filter { excluded ->
             tunRoutes.any { route -> route.overlaps(excluded) }
         }.distinct()
+        // Android selects between VPN routes and exclusions by longest-prefix match regardless of
+        // which list a prefix came from. A user exclusion that is broader than a VPN route (for
+        // example an excluded /16 containing an included /24) therefore loses to the more specific
+        // VPN route: the packet still enters the TUN and is then dropped by the exclusion check,
+        // which black-holes it. Clip every exclusion to the VPN routes it actually covers so both
+        // the system exclusion path and the packet dispatcher describe the same effective coverage.
+        val systemExclusions = if (supportsRouteExclusion) {
+            relevantExclusions.flatMap { excluded ->
+                tunRoutes.mapNotNull { route ->
+                    when {
+                        route.contains(excluded.address) -> excluded
+                        excluded.contains(route.address) -> route
+                        else -> null
+                    }
+                }
+            }.distinct()
+        } else {
+            emptyList()
+        }
         var routeExpansionDescription: RoutingConflictDescription? = null
+        // Each installation path is counted against the exact prefixes it hands to Android:
+        // API 33+ installs the VPN routes plus the clipped system exclusions, while older versions
+        // install only the expanded CIDR difference.
         var routeExpansionError: String? = when {
-            tunRoutes.size + relevantExclusions.size > MAX_TUN_ROUTE_PREFIXES -> {
+            supportsRouteExclusion && tunRoutes.size + systemExclusions.size > MAX_TUN_ROUTE_PREFIXES -> {
                 routeExpansionDescription = RoutingConflictDescription.ROUTE_EXPANSION_TOTAL_LIMIT
                 "VPN routes and exclusions exceed the Android route limit"
             }
@@ -289,19 +316,19 @@ internal object MultiNetworkRouting {
         val tun = TunSpecification(
             addresses = tunAddresses,
             routes = tunRoutes,
-            dnsServers = dns.servers,
-            dnsDomain = dns.domain,
+            dnsServers = effectiveDns.servers,
+            dnsDomain = effectiveDns.domain,
             mtu = minimumMtu,
             mtuClampedForIpv6 = false,
             ipv6Suppressed = ipv6Suppressed,
             applicationRouting = applicationRouting,
             installedRoutes = installedRoutes,
-            excludeRoutes = if (supportsRouteExclusion) relevantExclusions else emptyList(),
+            excludeRoutes = systemExclusions,
             excludedPrefixes = exclusions,
             routeExpansionError = routeExpansionError,
             mtuUpperBound = mtuLimit.value,
-            dnsMode = dns.mode,
-            dnsTransport = dns.transport,
+            dnsMode = effectiveDns.mode,
+            dnsTransport = effectiveDns.transport,
         )
         if (routeExpansionError != null) {
             conflicts += conflict(
@@ -374,7 +401,7 @@ internal object MultiNetworkRouting {
             networks = networks,
             conflicts = stableConflicts,
             tun = tun,
-            dns = dns,
+            dns = effectiveDns,
             rules = normalizedRules,
             lookup = lookup,
             excludedPrefixes = exclusions,
@@ -652,6 +679,42 @@ internal object MultiNetworkRouting {
             description = RoutingConflictDescription.CUSTOM_DNS_INVALID_DOMAIN,
         )
         return ""
+    }
+
+    /**
+     * Drops VPN-transported DNS servers whose addresses the final exclusion set bypasses.
+     *
+     * The exclusion set is applied to the TUN route table and to packet dispatch, so a resolver
+     * inside an excluded prefix is unreachable through the tunnel even though its managed route
+     * exists. Servers sent through the physical system network are intentionally excluded and are
+     * left untouched.
+     */
+    private fun applyDnsExclusions(
+        dns: DnsSelection,
+        exclusions: List<IpPrefix>,
+        conflicts: MutableList<RoutingConflict>,
+    ): DnsSelection {
+        if (dns.transport == CustomDnsTransport.SYSTEM_NETWORK) return dns
+        if (dns.servers.isEmpty() || exclusions.isEmpty()) return dns
+
+        val reachable = dns.servers.filterNot { server -> exclusions.any { it.contains(server) } }
+        if (reachable.size == dns.servers.size) return dns
+
+        val excludedServers = dns.servers.filter { server -> exclusions.any { it.contains(server) } }
+        excludedServers.forEach { server ->
+            conflicts += conflict(
+                key = "dns:excluded:$server",
+                kind = RoutingConflictKind.DNS_CONFLICT,
+                prefixLabel = "DNS $server",
+                networkIds = listOfNotNull(dns.networkId),
+                description = RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY,
+                descriptionArguments = listOf(server.toString()),
+            )
+        }
+        // A profile is installed as a single unit. Dropping only part of it would silently leave
+        // Android with a resolver list the user did not choose; a partially excluded profile is
+        // disabled rather than installed with fewer servers.
+        return dns.copy(servers = emptyList(), disabled = true)
     }
 
     private fun resolveExclusions(
@@ -1645,6 +1708,7 @@ internal enum class RoutingConflictDescription {
     DEFAULT_ROUTE_UNAVAILABLE,
     MANAGED_DNS_UNAVAILABLE,
     CUSTOM_DNS_UNREACHABLE,
+    DNS_EXCLUDED_BY_LOCAL_POLICY,
     CLIENT_POLICY_ADDRESS_SUPPRESSED,
     CLIENT_POLICY_ROUTE_SUPPRESSED,
     CLIENT_POLICY_DNS_SUPPRESSED,

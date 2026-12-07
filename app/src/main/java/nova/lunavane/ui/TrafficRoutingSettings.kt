@@ -399,6 +399,15 @@ internal fun TrafficRoutingSettingsScreen(
                     }
                 }
                 if (draft.dns.mode == DnsPolicyMode.CUSTOM) {
+                    // Transport is chosen before the server list because it decides whether those
+                    // servers are installed as VPN resolvers or merely routed outside the tunnel.
+                    CustomDnsTransport.entries.forEach { transport ->
+                        RoutingChoice(
+                            label = stringResource(transport.label()),
+                            selected = draft.dns.customTransport == transport,
+                            onClick = { draft = draft.copy(dns = draft.dns.copy(customTransport = transport)); saved = false },
+                        )
+                    }
                     OutlinedTextField(
                         value = dnsServersInput,
                         onValueChange = { value ->
@@ -412,6 +421,11 @@ internal fun TrafficRoutingSettingsScreen(
                         placeholder = { Text("10.0.0.53, 2001:db8::53") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                        supportingText = if (draft.dns.customTransport == CustomDnsTransport.SYSTEM_NETWORK) {
+                            { Text(stringResource(R.string.traffic_dns_system_transport_hint)) }
+                        } else {
+                            null
+                        },
                     )
                     OutlinedTextField(
                         value = dnsDomainInput,
@@ -420,13 +434,6 @@ internal fun TrafficRoutingSettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    CustomDnsTransport.entries.forEach { transport ->
-                        RoutingChoice(
-                            label = stringResource(transport.label()),
-                            selected = draft.dns.customTransport == transport,
-                            onClick = { draft = draft.copy(dns = draft.dns.copy(customTransport = transport)); saved = false },
-                        )
-                    }
                 }
             }
         }

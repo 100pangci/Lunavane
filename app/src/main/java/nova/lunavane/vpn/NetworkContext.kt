@@ -30,6 +30,14 @@ internal data class NetworkTargets(
     val textIds: Set<String> get() = ids.mapTo(linkedSetOf(), Long::networkIdText)
 }
 
+/**
+ * A TUN whose route plan exceeded Android's limit must never be established. Installing it would
+ * replace a working tunnel with one that has no (or partial) VPN routes, silently changing which
+ * traffic is captured. The service keeps the previous TUN when this returns true.
+ */
+internal fun planRejectedByRouteLimit(specification: TunSpecification): Boolean =
+    specification.routeExpansionError != null
+
 internal fun sameAndroidTunSettings(a: TunSpecification, b: TunSpecification): Boolean =
     a.addresses == b.addresses && a.installedRoutes == b.installedRoutes &&
         a.excludeRoutes == b.excludeRoutes && a.dnsServers == b.dnsServers &&

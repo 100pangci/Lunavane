@@ -1102,6 +1102,131 @@ class MultiNetworkRoutingTest {
     }
 
     @Test
+    fun managedDnsBypassedByAnExclusionIsReportedAndDisabled() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("10.0.0.0", 24)),
+            dnsServers = listOf("10.0.0.53"),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(MultiNetworkRouteRules.DNS_KEY to id(networkA)),
+            traffic = TrafficRoutingConfig(
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        // The resolver's route exists, but the final exclusion set bypasses it, so it must not be
+        // advertised as an installed resolver and the conflict must be visible to the user.
+        assertTrue(plan.tun.dnsServers.isEmpty())
+        assertTrue(plan.dns.disabled)
+        assertTrue(plan.conflicts.any {
+            it.description == RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY
+        })
+    }
+
+    @Test
+    fun systemNetworkDnsIsNotDroppedWhenItIsExcluded() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+                exclusions = RouteExclusionConfig(cidrs = setOf("192.0.2.0/24")),
+                dns = DnsPolicy(
+                    mode = DnsPolicyMode.CUSTOM,
+                    customServers = listOf("192.0.2.53"),
+                    customTransport = CustomDnsTransport.SYSTEM_NETWORK,
+                ),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        // SYSTEM_NETWORK servers are intentionally routed outside the tunnel; their address is an
+        // exclusion, not a resolver, so the choice must survive the exclusion filter.
+        assertEquals(listOf(ip("192.0.2.53")), plan.tun.dnsServers)
+        assertEquals(CustomDnsTransport.SYSTEM_NETWORK, plan.tun.dnsTransport)
+        assertTrue(plan.tun.excludeRoutes.contains(prefix("192.0.2.0/24")))
+    }
+
+    @Test
+    fun broadExclusionIsClippedToTheVpnRoutesItCovers() {
+        // VPN includes 192.168.1.0/24 but the user excludes the broader 192.168.0.0/16. Android's
+        // longest-prefix match would keep sending 192.168.1.x into the TUN because the more specific
+        // /24 route beats the /16 exclusion, then Lunavane drops the packet as excluded, which
+        // black-holes the traffic. The exclusion must be clipped to the /24 route it actually covers.
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("192.168.1.0", 24, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = setOf("192.168.0.0/16"))),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(listOf(prefix("192.168.1.0/24")), plan.tun.excludeRoutes)
+        // The logical exclusion set still describes intent, but every system exclusion is now a
+        // subset of a VPN route so Android and the dispatcher agree on what is bypassed.
+        assertTrue(plan.tun.excludeRoutes.all { excluded ->
+            plan.tun.installedRoutes.any { route -> route.contains(excluded.address) }
+        })
+    }
+
+    @Test
+    fun narrowerExclusionInsideARouteIsInstalledUnchanged() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                defaultRoutes = DefaultRouteSelection(id(networkA), ipv4DecisionMade = true),
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        assertTrue(plan.tun.excludeRoutes.contains(prefix("10.0.0.0/24")))
+    }
+
+    @Test
+    fun routeLimitFailureKeepsThePlanRejected() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("0.0.0.0", 0, "10.0.0.1")),
+        )
+        // Each isolated /32 hole carved out of a /0 default costs dozens of sibling prefixes, so a
+        // handful of scattered exclusions exceed the 256-prefix cap on the legacy CIDR-difference
+        // path.
+        val exclusions = (1..20).mapTo(linkedSetOf()) { "10.$it.0.1/32" }
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(routeRule("0.0.0.0/0") to id(networkA)),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = exclusions)),
+            supportsRouteExclusion = false,
+        )
+
+        // The expanded difference exceeds the route cap, so the planner must flag the failure and
+        // hand the service an empty installed set rather than a silently trimmed one.
+        assertTrue(planRejectedByRouteLimit(plan.tun))
+        assertTrue(plan.tun.installedRoutes.isEmpty())
+        assertTrue(plan.conflicts.any {
+            it.kind == RoutingConflictKind.EXCLUSION_EXPANSION_LIMIT
+        })
+    }
+
+    @Test
     fun mtuUpperBoundOnlyLowersNetworkMinimumAndCanSuppressIpv6() {
         val dualStack = config(
             networkA,
