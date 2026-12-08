@@ -33,6 +33,7 @@ import nova.lunavane.ui.NovaTheme
 import nova.lunavane.ui.ThemeMode
 import nova.lunavane.ui.isValidMoonSeed
 import nova.lunavane.ui.isValidMoonWorldId
+import nova.lunavane.automation.AutomationAppVisibility
 import nova.lunavane.automation.AutomationState
 import nova.lunavane.automation.ConnectionAutomationRuntime
 import nova.lunavane.automation.ConnectionAutomationSnapshot
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
     private val automationBlocked = MutableStateFlow<String?>(null)
     private val wifiPermissionDenied = MutableStateFlow(false)
     private val wifiLocationOff = MutableStateFlow(false)
+    private val wifiBackgroundLocationMissing = MutableStateFlow(false)
     private val bootNotice = MutableStateFlow<BootStartupNotice?>(null)
     private val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private val markedUsedNetworkIds = mutableSetOf<String>()
@@ -181,6 +183,7 @@ class MainActivity : ComponentActivity() {
                     val automationSettingsState by automationSnapshot.collectAsState()
                     val wifiDeniedState by wifiPermissionDenied.collectAsState()
                     val wifiLocationOffState by wifiLocationOff.collectAsState()
+                    val wifiBackgroundMissingState by wifiBackgroundLocationMissing.collectAsState()
                     val automationController = remember {
                         ConnectionAutomationRuntime.ensureStarted(this@MainActivity)
                     }
@@ -304,6 +307,7 @@ class MainActivity : ComponentActivity() {
                         automationBlocked = automationBlockedState,
                         wifiPermissionDenied = wifiDeniedState,
                         wifiLocationOff = wifiLocationOffState,
+                        wifiBackgroundLocationMissing = wifiBackgroundMissingState,
                         infrastructure = infrastructureState,
                         infrastructureMessage = state.infrastructureMessage,
                         onThemeModeChange = ::setThemeMode,
@@ -318,6 +322,7 @@ class MainActivity : ComponentActivity() {
                         onPauseAutomation = ::pauseAutomation,
                         onResumeAutomation = ::resumeAutomation,
                         onRequestWifiPermission = ::requestWifiPermission,
+                        onRequestBackgroundLocation = ::requestBackgroundLocation,
                         onOpenLocationSettings = ::openLocationSettings,
                         onRefreshWifiIdentity = ::refreshWifiIdentity,
                         onDismissBootNotice = ::dismissBootNotice,
@@ -360,6 +365,14 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Android 14 only lets a background app create a `location` foreground
+        // service with "all the time" location; the automation service checks this
+        // flag when it picks its foreground-service type.
+        AutomationAppVisibility.update(true)
+    }
+
     override fun onResume() {
         super.onResume()
         bootSettings.value = BootStartupStore.read(this)
@@ -371,6 +384,11 @@ class MainActivity : ComponentActivity() {
         updateWifiPermissionState()
         ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
         loadInstalledApplications()
+    }
+
+    override fun onStop() {
+        AutomationAppVisibility.update(false)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -720,6 +738,30 @@ class MainActivity : ComponentActivity() {
             openLocationSettings()
         }
         ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+        // "All the time" is a separate step on Android 11+ that leaves the app for
+        // the system settings page. It is offered as an explicit action on the
+        // trusted-Wi-Fi page (see the missing-background-location notice) instead of
+        // being launched right after every foreground grant.
+    }
+
+    /**
+     * `ACCESS_BACKGROUND_LOCATION` cannot be requested together with fine location.
+     * On Android 11+ the request opens the system location settings page instead of
+     * showing a dialog, and the result arrives through this callback as well.
+     */
+    private val backgroundLocationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        DiagnosticLog.append(
+            if (granted) {
+                "Background Wi-Fi identity access granted"
+            } else {
+                "Background Wi-Fi identity access was not granted; " +
+                    "trusted Wi-Fi matching only works while the app is visible"
+            },
+        )
+        updateWifiPermissionState()
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
     }
 
     private fun markPermissionDenied() {
@@ -1067,6 +1109,9 @@ class MainActivity : ComponentActivity() {
         }
         DiagnosticLog.append("Trusted Wi-Fi ${if (enabled) "enabled" else "disabled"}")
         // Ask for the identity permission only when the feature is turned on.
+        // Background location is not requested here: on Android 11+ it leaves the
+        // app for the system settings page, so the trusted-Wi-Fi page offers it as
+        // an explicit action instead of interrupting every toggle.
         if (enabled && !WifiIdentityReader.hasPermission(this)) {
             requestWifiPermission()
         }
@@ -1119,12 +1164,41 @@ class MainActivity : ComponentActivity() {
                 ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
             }
             updateWifiPermissionState()
+            requestBackgroundLocationIfNeeded()
             return
         }
         runCatching { wifiIdentityPermission.launch(missing.toTypedArray()) }.onFailure {
             DiagnosticLog.append("Could not request the Wi-Fi identity permission: ${it.message}")
             updateWifiPermissionState()
         }
+    }
+
+    /**
+     * Asks for "Allow all the time" once trusted Wi-Fi is on and fine location is
+     * already granted. Without it the connected identity is redacted as soon as the
+     * app leaves the foreground, and Android 14+ refuses to create the
+     * `location`-type automation service from the background.
+     */
+    private fun requestBackgroundLocationIfNeeded() {
+        val enabled = automationSnapshot.value.settings.trustedWifiEnabled
+        if (!enabled ||
+            !WifiIdentityReader.hasPermission(this) ||
+            WifiIdentityReader.hasBackgroundLocationPermission(this)
+        ) {
+            updateWifiPermissionState()
+            return
+        }
+        runCatching {
+            backgroundLocationPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }.onFailure {
+            DiagnosticLog.append("Could not request background location access: ${it.message}")
+            updateWifiPermissionState()
+        }
+    }
+
+    /** The trusted-Wi-Fi page's "allow in the background" action. */
+    private fun requestBackgroundLocation() {
+        requestBackgroundLocationIfNeeded()
     }
 
     private fun openLocationSettings() {
@@ -1149,6 +1223,9 @@ class MainActivity : ComponentActivity() {
         val hasPermission = WifiIdentityReader.hasPermission(this)
         wifiPermissionDenied.value = enabled && !hasPermission
         wifiLocationOff.value = enabled && hasPermission && !WifiIdentityReader.locationEnabled(this)
+        wifiBackgroundLocationMissing.value = enabled &&
+            hasPermission &&
+            !WifiIdentityReader.hasBackgroundLocationPermission(this)
     }
 
     private fun currentClientConfiguration(

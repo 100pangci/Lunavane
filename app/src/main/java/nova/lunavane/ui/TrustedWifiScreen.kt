@@ -69,12 +69,14 @@ internal fun TrustedWifiSettingsScreen(
     trustedWifiEnabled: Boolean,
     wifiPermissionDenied: Boolean,
     wifiLocationOff: Boolean,
+    wifiBackgroundLocationMissing: Boolean,
     permissionRequirement: nova.lunavane.automation.WifiPermissionRequirement?,
     onSetTrustedWifiEnabled: (Boolean) -> Unit,
     onSaveProfile: (TrustedWifiProfile) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onSetProfileEnabled: (String, Boolean) -> Unit,
     onRequestWifiPermission: () -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onRefreshWifiIdentity: () -> Unit,
 ) {
@@ -172,6 +174,17 @@ internal fun TrustedWifiSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (wifiBackgroundLocationMissing && !wifiPermissionDenied && !wifiLocationOff) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = stringResource(R.string.automation_permission_background_missing),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onRequestBackgroundLocation) {
+                        Text(stringResource(R.string.automation_permission_background_grant))
+                    }
+                }
                 if (automationState.overrideActive) {
                     Text(
                         text = stringResource(R.string.automation_current_override),
@@ -228,6 +241,11 @@ internal fun TrustedWifiSettingsScreen(
                 )
                 Text(
                     text = stringResource(R.string.automation_default_route_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.automation_foreground_location_detail),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

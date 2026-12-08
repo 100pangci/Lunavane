@@ -4,6 +4,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- The automation listener declares a `location` foreground service type while
+         trusted Wi-Fi is on: with a "while in use" location grant, the process only
+         keeps location app-op access (which gates WifiInfo SSID/BSSID) when it has a
+         visible activity or a granted `location` foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Trusted Wi-Fi reads the connected SSID/BSSID only while the user enables the
          feature. These fields are location-sensitive on every supported release:
@@ -15,6 +20,12 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Coarse is requested alongside fine, matching the system location dialog. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- "Allow all the time" location. Fine location alone is a while-in-use grant:
+         once no activity is visible and no granted `location` foreground service runs,
+         Android redacts SSID/BSSID again, and Android 14+ additionally refuses to
+         create a `location` foreground service from the background. Requested
+         separately, only after fine location, and only when trusted Wi-Fi is on. -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 应用选择器需要枚举系统与无启动器应用，仅用于本机 VPN 分流。 -->
     <uses-permission
@@ -51,10 +62,13 @@
         <receiver
             android:name=".automation.AutomationActionReceiver"
             android:exported="false" />
+        <!-- `location` is requested at runtime only while trusted Wi-Fi is enabled and
+             location access is granted; it keeps the connected Wi-Fi identity readable
+             after the app leaves the foreground. The service is otherwise specialUse. -->
         <service
             android:name=".automation.ConnectionAutomationService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Watches physical networks for user-configured mobile-data and trusted-Wi-Fi connection rules while no VPN session runs" />

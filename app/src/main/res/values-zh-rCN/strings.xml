@@ -681,6 +681,10 @@
     <string name="automation_permission_location">Android 需要位置权限并开启系统定位，才能读取当前 Wi-Fi 名称和接入点。Lunavane 不读取也不保存你的位置。</string>
     <string name="automation_permission_grant">授予权限</string>
     <string name="automation_permission_denied">未授予权限。在授权之前，可信 Wi-Fi 匹配不可用。</string>
+    <string name="automation_permission_background">Android 只会向可见的应用或运行定位前台服务的应用提供当前 Wi-Fi 名称。请将位置权限设为“始终允许”，这样应用进入后台后可信匹配仍然有效；否则后台一律视为未知网络，绝不会当作可信。</string>
+    <string name="automation_permission_background_missing">未允许后台定位，可信 Wi-Fi 匹配仅在应用可见时有效。设为“始终允许”后可在后台继续匹配。</string>
+    <string name="automation_permission_background_grant">允许后台定位</string>
+    <string name="automation_foreground_location_detail">开启可信 Wi-Fi 期间，后台监听服务同时以定位前台服务运行，Android 才会持续提供当前 Wi-Fi 名称。Lunavane 不会请求或记录你的位置。</string>
     <string name="automation_permission_revoked">Wi-Fi 权限已被撤销。已有规则会保留，但不会再被视为可信网络。</string>
     <string name="automation_location_off">系统定位已关闭。Android 在开启定位前不会提供 Wi-Fi 名称。</string>
     <string name="automation_open_location_settings">打开定位设置</string>

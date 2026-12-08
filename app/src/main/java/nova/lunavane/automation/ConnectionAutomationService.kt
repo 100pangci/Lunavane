@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.service.quicksettings.TileService
@@ -37,18 +36,29 @@ import nova.lunavane.TunnelState
  * while [AutomationState.requiresMonitor] is true and stopped as soon as that
  * becomes false.
  *
+ * While trusted Wi-Fi is on it also declares the `location` type: with a
+ * while-in-use location grant, the SSID/BSSID reads only stay available to this
+ * process through a granted `location` foreground service once no activity is
+ * visible. The type is dropped again when the feature is off or the permission is
+ * missing, because the manifest and the platform then do not allow it.
+ *
  * A refused foreground-service start is reported to the UI ("background listening
  * unavailable") instead of being retried silently.
  */
 internal class ConnectionAutomationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var foregroundStarted = false
+    private var foregroundType = 0
     private var lastRenderedSignature: String? = null
+    private val onVisibilityChanged: () -> Unit = {
+        scope.launch { render(ConnectionAutomationRuntime.controller(this@ConnectionAutomationService).currentState) }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createChannel(getSystemService(NotificationManager::class.java))
         val controller = ConnectionAutomationRuntime.ensureStarted(this)
+        AutomationAppVisibility.addListener(onVisibilityChanged)
         scope.launch {
             controller.state.collectLatest { state -> render(state) }
         }
@@ -65,11 +75,15 @@ internal class ConnectionAutomationService : Service() {
             }
         }
         // Show a notification immediately; the flow renders the accurate text next.
-        if (!foregroundStarted) promote(notification(ConnectionAutomationRuntime.controller(this).currentState))
+        if (!foregroundStarted) {
+            val state = ConnectionAutomationRuntime.controller(this).currentState
+            promote(notification(state), chooseForegroundType(state))
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        AutomationAppVisibility.removeListener(onVisibilityChanged)
         scope.cancel()
         ConnectionAutomationRuntime.controller(this).shutdown()
         super.onDestroy()
@@ -82,31 +96,66 @@ internal class ConnectionAutomationService : Service() {
             stopSelf()
             return
         }
+        val desiredType = chooseForegroundType(state)
         val signature = listOf(
             state.phase.name,
             state.pausedByUser,
             state.matched?.profileId.orEmpty(),
             state.physical.active?.name.orEmpty(),
             state.transition.name,
+            desiredType,
         ).joinToString("|")
         if (signature == lastRenderedSignature) return
         lastRenderedSignature = signature
         val notification = notification(state)
         if (!foregroundStarted) {
-            promote(notification)
+            promote(notification, desiredType)
+        } else if (desiredType != foregroundType) {
+            // Turning trusted Wi-Fi on or off changes whether the service needs the
+            // `location` type. Declaring it again is how a running foreground service
+            // changes its type; a refusal is reported, never retried in a loop.
+            promote(notification, desiredType)
         } else {
             getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun promote(notification: Notification) {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+    /**
+     * Requests `location` on top of `specialUse` only while the platform's
+     * preconditions hold: trusted Wi-Fi is on, fine location is granted, and the
+     * app either has "all the time" location or is visibly in the foreground.
+     */
+    private fun chooseForegroundType(state: AutomationState): Int =
+        AutomationForegroundServiceType.choose(
+            sdkInt = Build.VERSION.SDK_INT,
+            trustedWifiEnabled = state.settings.trustedWifiEnabled,
+            fineLocationGranted = WifiIdentityReader.hasPermission(this),
+            backgroundLocationGranted = WifiIdentityReader.hasBackgroundLocationPermission(this),
+            processForeground = AutomationAppVisibility.isVisible,
+            // Already running with the type: keep it until the feature or the
+            // permission goes away, because the platform holds the while-in-use
+            // access for the lifetime of the service.
+            locationTypeActive = AutomationForegroundServiceType.includesLocation(foregroundType),
+        )
+
+    private fun promote(notification: Notification, desired: Int) {
+        // A `location` service cannot be created from the background without "all
+        // the time" location (Android 14+). Falling back to the base type keeps the
+        // listener alive; the identity is then unknown off-foreground, exactly as
+        // when background location is denied, and never trusted by mistake.
+        val applied = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, desired)
+        }.isSuccess
+        foregroundType = if (applied) {
+            desired
         } else {
-            0
+            val base = AutomationForegroundServiceType.base(Build.VERSION.SDK_INT)
+            if (desired != base) {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, base)
+            }
+            base
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
         foregroundStarted = true
     }
 

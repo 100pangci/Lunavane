@@ -96,6 +96,7 @@ internal fun wifiPermissionLabel(requirement: WifiPermissionRequirement): String
         // SSID/BSSID are location-sensitive on every supported release, Android 13+
         // included; NEARBY_WIFI_DEVICES does not unlock them.
         WifiPermissionRequirement.FINE_LOCATION -> R.string.automation_permission_location
+        WifiPermissionRequirement.BACKGROUND_LOCATION -> R.string.automation_permission_background
         WifiPermissionRequirement.NONE -> R.string.automation_permission_denied
     },
 )

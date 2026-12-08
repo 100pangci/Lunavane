@@ -14,7 +14,9 @@
 | `automation/UnderlayBinding.kt` | 进程级注册表：VPN 服务绑定的物理 `Network` 与其传输类型；真实终止时清空，内部重启期间保留 |
 | `automation/AutomationActionReceiver.kt` | VPN 通知“断开”动作的接收器（不导出），统一路由到 `manualDisconnect()` |
 | `automation/WifiIdentityReader.kt` | 权限矩阵下的 SSID/BSSID 读取，未知/掩码一律视为未知 |
-| `automation/ConnectionAutomationService.kt` | `specialUse` 前台服务，保持监听器所在进程存活，不持有 Core/TUN/UDP |
+| `automation/ConnectionAutomationService.kt` | 前台服务，保持监听器所在进程存活，不持有 Core/TUN/UDP；可信 Wi-Fi 开启时在 `specialUse` 之外声明 `location` 类型 |
+| `automation/AutomationForegroundServiceType.kt` | 纯 Kotlin：按版本、功能开关、位置权限与前台可见性决定 `startForeground()` 的类型位掩码 |
+| `automation/AutomationAppVisibility.kt` | 进程级可见性标记，由 Activity 维护；Android 14 据此判断能否在后台创建 `location` 服务 |
 | `automation/ConnectionAutomationTileService.kt` | 快捷设置磁贴，复用同一控制器 |
 | `ui/TrustedWifiScreen.kt` | 可信 Wi-Fi 管理页面 |
 
@@ -79,8 +81,17 @@
 | 任意支持的版本（API 26+），无 `ACCESS_FINE_LOCATION` | `WifiIdentityRead.Blocked(FINE_LOCATION)`；身份视为未知，永不匹配 |
 | 有 `ACCESS_FINE_LOCATION`，系统定位关闭 | `Blocked(FINE_LOCATION)`；UI 提示打开定位设置 |
 | 有 `ACCESS_FINE_LOCATION`，定位开启 | 读取 `WifiInfo#getSSID/getBSSID`；掩码/`UNKNOWN_SSID` 归一化为未知 |
+| 有前台定位但无 `ACCESS_BACKGROUND_LOCATION`，应用不可见且无可用 `location` 前台服务 | SSID 被脱敏，结果为未知；UI 提示“允许后台定位” |
+| 已授予“始终允许” | 锁屏与后台读取照常；`WifiPermissionRequirement.BACKGROUND_LOCATION` 解除 |
 
-SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文档说明它们需要与 `WifiManager.getScanResults()` 相同的权限，而 `getScanResults()` 在 Android 13+ 仍要求 `ACCESS_FINE_LOCATION`。`NEARBY_WIFI_DEVICES`（无论是否带 `neverForLocation`）只覆盖扫描/连接与 Aware/P2P，不能解锁已连接身份，因此应用既不声明也不请求它；Manifest 中 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 不设 `maxSdkVersion`，两者共用同一系统位置对话框一起请求。不申请 `ACCESS_BACKGROUND_LOCATION`：读取发生在功能开启且自动化前台服务运行期间，平台按前台定位处理；厂商 ROM 若在锁屏后仍隐藏身份，结果为未知、永不匹配，不会误断。
+SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文档说明它们需要与 `WifiManager.getScanResults()` 相同的权限，而 `getScanResults()` 在 Android 13+ 仍要求 `ACCESS_FINE_LOCATION`。`NEARBY_WIFI_DEVICES`（无论是否带 `neverForLocation`）只覆盖扫描/连接与 Aware/P2P，不能解锁已连接身份，因此应用既不声明也不请求它；Manifest 中 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 不设 `maxSdkVersion`，两者共用同一系统位置对话框一起请求。
+
+后台读取需要额外两件事，缺一都可能让身份在锁屏后退化为未知：
+
+1. **`ACCESS_BACKGROUND_LOCATION`（“始终允许”）**：前台定位是“仅使用时”授权，应用不可见后位置的 app-op 会按进程能力重新判定。Manifest 声明该权限，在可信 Wi-Fi 开启且前台定位已授予后单独请求（Android 11+ 不再弹对话框，而是跳转到系统位置设置页由用户选择）。用户拒绝不影响功能开启，只是后台匹配不可用。
+2. **`location` 前台服务类型**：`WifiInfo` 的 app-op 校验在 Android 11+ 按 `PROCESS_CAPABILITY_FOREGROUND_LOCATION` 判定，该能力只由可见 Activity 或获准的 `location` 前台服务授予。自动化服务在可信 Wi-Fi 开启、前台定位已授予时，于 `specialUse` 之外声明 `location`（`AutomationForegroundServiceType`）；功能关闭或权限缺失时退回 `specialUse`。Android 14+ 在后台创建 `location` 服务要求“始终允许”，因此未获授权且应用不可见时只声明基础类型；`startForeground()` 被拒绝时同样回退基础类型，监听器不会因类型失败而停止。
+
+类型变更（开启/关闭可信 Wi-Fi、权限变化、应用可见性变化）通过重新调用 `startForeground()` 生效。厂商 ROM 若在锁屏后仍隐藏身份，结果为未知、永不匹配，不会误断。
 
 ### 物理底网来源
 
@@ -106,8 +117,8 @@ SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文�
 ## 7. 后台生命周期
 
 - 监听器只在 `AutomationState.requiresMonitor` 为真时注册：任一自动化功能开启、存在开机/恢复/手动覆盖意图、或命令在途。全部关闭且 VPN 停止时监听器与前台服务都会释放。
-- 后台保活使用一个 `specialUse` 前台服务（`ConnectionAutomationService`），只持有 `ConnectivityManager` 回调与主线程计时器，**不**持有 Core、TUN 或 UDP socket；有可见通知（暂停/恢复/停止入口）。
-- 不使用静态 `CONNECTIVITY_ACTION`、无空 Core/TUN、无永久 WakeLock、无轮询或高频 `AlarmManager`、不把 `WorkManager` 当网络监听器、不伪造前台服务类型。
+- 后台保活使用一个前台服务（`ConnectionAutomationService`），只持有 `ConnectivityManager` 回调与主线程计时器，**不**持有 Core、TUN 或 UDP socket；有可见通知（暂停/恢复/停止入口）。基础类型为 `specialUse`，可信 Wi-Fi 开启时按条件追加 `location` 类型（见 §4 权限矩阵），功能关闭后再次调用 `startForeground()` 退回基础类型。
+- 不使用静态 `CONNECTIVITY_ACTION`、无空 Core/TUN、无永久 WakeLock、无轮询或高频 `AlarmManager`、不把 `WorkManager` 当网络监听器、不伪造前台服务类型：`location` 只在可信 Wi-Fi 实际需要读取身份时声明，并使用与基础类型一致的 `FOREGROUND_SERVICE_LOCATION` 权限与 Manifest 类型声明。
 - Android 12+ 后台启动前台服务受限：监听器需要在进程存活期间接收回调；`BOOT_COMPLETED` 属于系统豁免，开机路径可启动。若平台拒绝启动，控制器记录原因到诊断与 `TunnelState.automationListenerBlocked`，首页显示“后台监听受限”并提供打开诊断的入口，不会绕过强制停止。
 - 进程被杀、任务移除、系统停止、强制停止、电池优化：不绕过；下次打开应用或用户恢复时重新评估。应用被强制停止后，直到用户再次启动应用前不会有网络回调，这是平台契约。
 

@@ -691,6 +691,10 @@
     <string name="automation_permission_location">Android requires the location permission, with system location switched on, to read the connected Wi-Fi name and access point. Lunavane does not read or store your location.</string>
     <string name="automation_permission_grant">Grant permission</string>
     <string name="automation_permission_denied">Permission was not granted. Trusted Wi-Fi matching is unavailable until it is.</string>
+    <string name="automation_permission_background">Android only shares the connected Wi-Fi name with an app that is visible or running a location foreground service. Allow location "all the time" so trusted matching keeps working after the app goes to the background; without it, the network is treated as unknown there and never as trusted.</string>
+    <string name="automation_permission_background_missing">Background location is not allowed, so trusted Wi-Fi matching only works while the app is visible. Allow location "all the time" to keep it working in the background.</string>
+    <string name="automation_permission_background_grant">Allow in the background</string>
+    <string name="automation_foreground_location_detail">While trusted Wi-Fi is on, the background listener also runs as a location foreground service so Android keeps sharing the connected Wi-Fi name. Lunavane never requests or records your position.</string>
     <string name="automation_permission_revoked">The Wi-Fi permission is no longer granted. Existing rules are kept, but nothing is treated as trusted.</string>
     <string name="automation_location_off">System location is off. Android hides the Wi-Fi name until it is turned on.</string>
     <string name="automation_open_location_settings">Open location settings</string>

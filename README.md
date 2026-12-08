@@ -188,10 +188,12 @@ Manifest 声明的权限：
 - `INTERNET`：与 ZeroTier 网络通信。
 - `ACCESS_NETWORK_STATE`：观察底层网络变化。
 - `RECEIVE_BOOT_COMPLETED`：接收系统开机完成广播；自动连接默认关闭，不会自动打开 Activity。
-- `FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_SPECIAL_USE`：维持用户主动建立的 VPN 前台服务。
+- `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE` 和 `FOREGROUND_SERVICE_LOCATION`：维持用户主动建立的 VPN 前台服务，以及可信 Wi-Fi 开启时声明 `location` 类型的后台监听服务（仅为了在应用不可见时继续读取已连接的 Wi-Fi 身份）。
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - `QUERY_ALL_PACKAGES`：为应用分流设置读取完整已安装应用目录，支持系统应用、无启动器应用、包名搜索和失效条目显示；查询在后台执行，目录只用于本机策略与界面，不上传。
-- `ACCESS_FINE_LOCATION` 与 `ACCESS_COARSE_LOCATION`（所有支持的版本，不设 `maxSdkVersion`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。这些字段在 Android 13+ 仍是位置敏感字段，需要位置权限并开启系统定位；`NEARBY_WIFI_DEVICES` 不能解锁它们，因此应用既不声明也不请求。移动数据自动连接不依赖位置权限。应用不扫描 Wi-Fi、不持续定位、不申请后台定位，也不读取或保存 Wi-Fi 密码。
+- `ACCESS_FINE_LOCATION` 与 `ACCESS_COARSE_LOCATION`（所有支持的版本，不设 `maxSdkVersion`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。这些字段在 Android 13+ 仍是位置敏感字段，需要位置权限并开启系统定位；`NEARBY_WIFI_DEVICES` 不能解锁它们，因此应用既不声明也不请求。移动数据自动连接不依赖位置权限。
+- `ACCESS_BACKGROUND_LOCATION`：在前台定位已授予后单独请求（Android 11+ 跳转系统位置设置页），让应用不可见时仍能读取 Wi-Fi 身份。前台定位是“仅使用时”授权，应用退到后台后 Android 会重新脱敏 SSID/BSSID；拒绝该权限只会让可信匹配在后台不可用，身份按未知处理、永不误判为可信。
+- 应用不扫描 Wi-Fi、不请求自身位置、不读取或保存 Wi-Fi 密码；后台监听服务声明的 `location` 类型只用于保持上述身份读取权限，且仅在可信 Wi-Fi 开启时声明。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
 应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、客户端流量策略、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。`QUERY_ALL_PACKAGES` 仅用于本机应用选择和分流策略；应用目录、包名和流量策略不会上传。配置 JSON 是用户主动选择导出的文件，可能包含网络 ID、应用包名、路由、DNS、Moon 请求及来源名称；应按敏感配置妥善保管。导出文件不含身份私钥或 World 二进制。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。
@@ -282,7 +284,7 @@ adb logcat -s ZeroTierNova
 ## 已知限制
 
 - 多网络尚未执行设备验收，不能据 JVM、Lint 和构建结果确认 Wi-Fi/蜂窝与双 SIM 切换、覆盖升级或长时间高负载下的稳定性。
-- 连接自动化尚未执行设备验收。可信 Wi-Fi 匹配依赖 Android 提供的 SSID/BSSID；无权限、系统位置关闭（旧版本）或厂商限制下会返回未知身份，此时规则不会匹配，也不会自动断开。
+- 连接自动化尚未执行设备验收。可信 Wi-Fi 匹配依赖 Android 提供的 SSID/BSSID；无权限、系统位置关闭、未授予“始终允许”且应用不可见，或厂商限制下会返回未知身份，此时规则不会匹配，也不会自动断开。
 - 应用被强制停止或进程被系统终止后，ConnectivityManager 回调停止送达，直到用户重新打开应用或系统重新启动前台服务。应用不绕过强制停止，也不要求禁用电池优化。
 - 移动数据自动连接依赖 Android 报告蜂窝为活动物理网络；部分厂商系统在 Wi-Fi 与蜂窝并存时行为不同，需按设备验收清单确认。
 - CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
