@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
 import nova.lunavane.R
 import nova.lunavane.automation.AutomationPhase
 import nova.lunavane.automation.AutomationState
@@ -62,6 +64,47 @@ private data class WifiEditorState(
     val creating: Boolean,
 )
 
+/**
+ * The editor survives an Activity recreation as typed state instead of being
+ * dropped with the composition. JSON is used because SSID/BSSID may contain any
+ * character, so a delimiter-joined string would not be reversible.
+ */
+private val wifiEditorSaver: Saver<WifiEditorState?, String> = Saver(
+    save = { editor ->
+        editor?.let {
+            JSONArray().apply {
+                put(it.profileId)
+                put(it.ssid)
+                put(it.name)
+                put(JSONArray(it.bssidInputs))
+                put(it.matchMode.name)
+                put(it.enabled)
+                put(it.creating)
+            }.toString()
+        } ?: ""
+    },
+    restore = { raw ->
+        if (raw.isBlank()) {
+            null
+        } else {
+            runCatching {
+                val array = JSONArray(raw)
+                WifiEditorState(
+                    profileId = array.getString(0),
+                    ssid = array.getString(1),
+                    name = array.getString(2),
+                    bssidInputs = array.getJSONArray(3).let { values ->
+                        (0 until values.length()).map { values.getString(it) }
+                    },
+                    matchMode = TrustedWifiMatchMode.valueOf(array.getString(4)),
+                    enabled = array.getBoolean(5),
+                    creating = array.getBoolean(6),
+                )
+            }.getOrNull()
+        }
+    },
+)
+
 @Composable
 internal fun TrustedWifiSettingsScreen(
     automationState: AutomationState,
@@ -80,7 +123,9 @@ internal fun TrustedWifiSettingsScreen(
     onOpenLocationSettings: () -> Unit,
     onRefreshWifiIdentity: () -> Unit,
 ) {
-    var editor by remember { mutableStateOf<WifiEditorState?>(null) }
+    var editor by rememberSaveable(stateSaver = wifiEditorSaver) {
+        mutableStateOf<WifiEditorState?>(null)
+    }
     var pendingDelete by rememberSaveable { mutableStateOf("") }
     val active = automationState.physical.active ==
         nova.lunavane.automation.PhysicalTransport.WIFI

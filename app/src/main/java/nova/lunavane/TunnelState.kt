@@ -112,6 +112,16 @@ internal data class TunnelUiState(
     val sessionStopCompletedGeneration: Long = 0L,
     val sessionStopCompletedRequestId: Long = 0L,
     val connectRequestId: Long = 0L,
+    /** Last CONNECT request whose in-flight session was really terminated. */
+    val stoppedConnectRequestId: Long = 0L,
+    /**
+     * Terminal failure of a CONNECT/SYNC/DISCONNECT request. The pending UI action
+     * matches both the request id and [operationFailureKind]; a stale result can
+     * therefore never finish a newer request.
+     */
+    val operationFailureRequestId: Long = 0L,
+    val operationFailureKind: String? = null,
+    val operationFailureMessage: String? = null,
     val assignedAddresses: List<String> = emptyList(),
     val activeRoutes: List<String> = emptyList(),
     val dnsServers: List<String> = emptyList(),
@@ -141,8 +151,6 @@ internal data class TunnelUiState(
     val excludedTunRoutes: List<String> = emptyList(),
     val dnsPolicyMode: String = "AUTOMATIC",
     val dnsTransport: String? = null,
-    /** Set when Android refused to keep the automation network listener alive. */
-    val automationListenerBlocked: String? = null,
     /** Set when an automation stop was requested by trusted Wi-Fi, kept for diagnostics. */
     val automationSuspendedProfile: String = "",
     /** Set when the last session ended because automation asked it to. */
@@ -186,6 +194,10 @@ internal object TunnelState {
                 sessionStopCompletedGeneration = current.sessionStopCompletedGeneration,
                 sessionStopCompletedRequestId = current.sessionStopCompletedRequestId,
                 connectRequestId = current.connectRequestId,
+                stoppedConnectRequestId = current.stoppedConnectRequestId,
+                operationFailureRequestId = current.operationFailureRequestId,
+                operationFailureKind = current.operationFailureKind,
+                operationFailureMessage = current.operationFailureMessage,
                 networkSyncRequestId = current.networkSyncRequestId,
                 lastError = current.lastError,
             )

@@ -208,6 +208,8 @@ internal enum class AutomationPhase {
 internal enum class AutomationDecision {
     NONE,
     CONNECT,
+    /** Rebuilds a running session that reported a connection failure. */
+    RESTART,
     DISCONNECT,
     KEEP_CONNECTED,
     WAIT_FOR_NETWORK,
@@ -227,8 +229,10 @@ internal enum class AutomationTrigger {
     STABILITY_ELAPSED,
     TRANSITION_TIMEOUT,
     COMMAND_FAILED,
+    RETRY_ELAPSED,
     MANUAL_CONNECT,
     MANUAL_DISCONNECT,
+    CANCEL_CONNECT,
     PAUSE,
     RESUME,
     BOOT,
@@ -282,6 +286,10 @@ internal data class AutomationState(
     val forceStop: Boolean = false,
     val bootIntent: Boolean = false,
     val failedStartKey: String? = null,
+    /** Number of bounded retries already consumed for [failedStartKey]. */
+    val startFailureCount: Int = 0,
+    /** Earliest wall clock for the next bounded start retry (0 = none pending). */
+    val retryAtMillis: Long = 0L,
     /** Environment whose stability window already elapsed. */
     val confirmedKey: String? = null,
     /** Earliest wall clock at which automation may start a session again. */
@@ -310,7 +318,8 @@ internal data class AutomationState(
                 bootIntent ||
                 recoveryPending ||
                 manualOverride != null ||
-                transition != VpnTransition.IDLE
+                transition != VpnTransition.IDLE ||
+                retryAtMillis > 0L
             )
 }
 
@@ -334,8 +343,10 @@ internal sealed interface AutomationEvent {
     data class StabilityElapsed(val token: Long) : AutomationEvent
     data class TransitionTimedOut(val transition: VpnTransition) : AutomationEvent
     data class CommandFailed(val transition: VpnTransition) : AutomationEvent
+    data object RetryElapsed : AutomationEvent
     data object ManualConnect : AutomationEvent
     data object ManualDisconnect : AutomationEvent
+    data object CancelConnect : AutomationEvent
     data class PauseAutomation(val pause: AutomationPause = AutomationPause.EXPLICIT) : AutomationEvent
     data object ResumeAutomation : AutomationEvent
     data object BootCompleted : AutomationEvent

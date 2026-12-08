@@ -9,10 +9,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import nova.lunavane.automation.ConnectionAutomationRuntime
-import nova.lunavane.automation.ConnectionAutomationStore
-import nova.lunavane.vpn.ZeroTierVpnService
 
 internal class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -57,21 +54,10 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
                 postNotice(context, BootStartupNotice.AUTHORIZATION_REQUIRED)
             BootStartupDecision.CONNECT -> {
                 BootStartupStore.saveNotice(context, null)
-                // With connection automation enabled the controller already received
-                // the boot intent above and decides through one policy, including a
-                // trusted Wi-Fi hold. With both automation features off, the existing
-                // boot path is kept.
-                val automation = ConnectionAutomationStore.read(context)
-                if (!automation.settings.anyEnabled) {
-                    val serviceIntent = Intent(context, ZeroTierVpnService::class.java)
-                        .setAction(ZeroTierVpnService.ACTION_CONNECT)
-                        .putExtra(ZeroTierVpnService.EXTRA_BOOT_AUTOCONNECT, true)
-                    runCatching {
-                        ContextCompat.startForegroundService(context, serviceIntent)
-                    }.onFailure {
-                        postNotice(context, BootStartupNotice.START_FAILED)
-                    }
-                }
+                // The controller received the boot intent above and starts the
+                // session through the same policy as every other entry point. There
+                // is deliberately no second ACTION_CONNECT path here: it could bypass
+                // the manual pause, the trusted-Wi-Fi hold and the bounded retries.
             }
         }
     }

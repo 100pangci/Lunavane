@@ -35,6 +35,9 @@ internal class PhysicalNetworkMonitor(
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private val started = AtomicBoolean(false)
     private var lastSnapshot: PhysicalNetworkSnapshot? = null
+    // Default network as reported by callbacks, never a synchronous
+    // ConnectivityManager query that could be stale relative to the callback.
+    private var defaultNetwork: Network? = null
 
     private class Observation {
         var capabilities: NetworkCapabilities? = null
@@ -107,10 +110,12 @@ internal class PhysicalNetworkMonitor(
         // underlay reported by the VPN service stays authoritative.
         val defaultObserver = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                defaultNetwork = network
                 refresh()
             }
 
             override fun onLost(network: Network) {
+                if (defaultNetwork == network) defaultNetwork = null
                 refresh()
             }
 
@@ -118,6 +123,7 @@ internal class PhysicalNetworkMonitor(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
+                defaultNetwork = network
                 refresh()
             }
         }
@@ -143,6 +149,7 @@ internal class PhysicalNetworkMonitor(
         defaultCallback = null
         observations.clear()
         lastSnapshot = null
+        defaultNetwork = null
         if (active != null) {
             runCatching { connectivity?.unregisterNetworkCallback(active) }
         }
@@ -159,17 +166,25 @@ internal class PhysicalNetworkMonitor(
         linkProperties: LinkProperties? = null,
     ) {
         if (!isRunning) return
-        val observation = observations.getOrPut(network) { Observation() }
         if (add) {
-            // A fresh callback for this network; capabilities and link properties follow.
+            // A fresh callback for this network; capabilities and link properties
+            // follow. Preserve an earlier partial observation instead of replacing
+            // it with an empty one, and keep writing into the object stored in the
+            // map (never an orphaned previous instance).
+            val previous = observations[network]
             observations[network] = Observation().also { fresh ->
-                fresh.capabilities = observation.capabilities
-                fresh.linkProperties = observation.linkProperties
+                fresh.capabilities = previous?.capabilities
+                fresh.linkProperties = previous?.linkProperties
             }
         }
-        if (capabilities != null) observation.capabilities = capabilities
-        if (linkProperties != null) observation.linkProperties = linkProperties
-        if (remove) observations.remove(network)
+        if (!remove) {
+            val observation = observations.getOrPut(network) { Observation() }
+            if (capabilities != null) observation.capabilities = capabilities
+            if (linkProperties != null) observation.linkProperties = linkProperties
+        } else {
+            observations.remove(network)
+            if (defaultNetwork == network) defaultNetwork = null
+        }
         publish()
     }
 
@@ -194,13 +209,17 @@ internal class PhysicalNetworkMonitor(
             activeTransport = bound.transport
             activeUsable = activeObservation?.usable == true
         } else {
-            activeNetwork = runCatching { connectivity?.activeNetwork }.getOrNull()
+            activeNetwork = defaultNetwork
             activeObservation = activeNetwork?.let(observations::get)
             activeTransport = activeObservation?.takeIf { it.usable }?.transport()
             activeUsable = activeObservation?.usable == true
         }
         val wifiRead = if (activeTransport == PhysicalTransport.WIFI) {
-            client.read()
+            // Scope the identity to the active physical Network's capabilities. On
+            // API 29+ this is the WifiInfo belonging to that exact connection, so a
+            // secondary Wi-Fi or an Ethernet underlay can never be described with
+            // another interface's SSID.
+            client.read(activeObservation?.capabilities)
         } else {
             null
         }
@@ -224,11 +243,16 @@ internal class PhysicalNetworkMonitor(
     }
 }
 
-/** Small seam so monitors can be tested without touching `WifiManager`. */
+/**
+ * Small seam so monitors can be tested without touching `WifiManager`. The
+ * capabilities belong to the active physical `Network`, so the identity can be
+ * scoped to the underlay rather than read process-wide.
+ */
 internal fun interface WifiIdentityReaderClient {
-    fun read(): WifiIdentityRead
+    fun read(capabilities: NetworkCapabilities?): WifiIdentityRead
 }
 
 private class AndroidWifiIdentityClient(private val context: Context) : WifiIdentityReaderClient {
-    override fun read(): WifiIdentityRead = WifiIdentityReader.read(context)
+    override fun read(capabilities: NetworkCapabilities?): WifiIdentityRead =
+        WifiIdentityReader.read(context, capabilities)
 }

@@ -35,13 +35,12 @@ import nova.lunavane.ui.components.SectionCard
 internal fun ConfigurationSettingsScreen(
     preview: ConfigurationImportSession?,
     importError: String?,
+    importErrorIsFailure: Boolean,
     onImport: () -> Unit,
     onExport: (Boolean) -> Unit,
     onDismissPreview: () -> Unit,
     onApply: (ConfigurationApplyMode, Boolean, Boolean, Boolean, Boolean) -> Boolean,
 ) {
-    val importCompleteMessage = stringResource(R.string.configuration_import_complete)
-    val exportCompleteMessage = stringResource(R.string.configuration_export_complete)
     var includeTrustedWifiInExport by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
@@ -81,10 +80,13 @@ internal fun ConfigurationSettingsScreen(
                 Text(stringResource(R.string.configuration_import))
             }
             if (importError != null) {
-                val successful = importError == importCompleteMessage || importError == exportCompleteMessage
                 Text(
                     importError,
-                    color = if (successful) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    color = if (importErrorIsFailure) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                 )
             }
         }

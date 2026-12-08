@@ -3,6 +3,8 @@ package nova.lunavane.automation
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Looper
@@ -116,10 +118,22 @@ internal object WifiIdentityReader {
     )
 
     /**
-     * Reads the currently connected access point. Call on any thread; it only
-     * queries the manager and returns a value type.
+     * Reads the access point that belongs to the physical network being observed.
+     *
+     * Android 10+ exposes the connected `WifiInfo` through the network's
+     * `NetworkCapabilities` (`getTransportInfo()`), which is the only way to bind
+     * the identity to the exact `Network` that carries traffic on dual-Wi-Fi or
+     * secondary-interface devices. Older releases only offer the process-wide
+     * `WifiManager.connectionInfo`; that compatibility path is kept, because there
+     * is at most one Wi-Fi connection to describe there.
+     *
+     * A missing `NetworkCapabilities`, a null transport info or a redacted
+     * SSID/BSSID all mean "unknown". Unknown is never matched as trusted.
      */
-    fun read(context: Context): WifiIdentityRead {
+    fun read(
+        context: Context,
+        capabilities: NetworkCapabilities? = null,
+    ): WifiIdentityRead {
         val wifiManager = context.applicationContext
             .getSystemService(WifiManager::class.java)
             ?: return WifiIdentityRead.Unavailable
@@ -135,8 +149,19 @@ internal object WifiIdentityReader {
         if (!locationEnabled(context)) {
             return WifiIdentityRead.Blocked(requiredRequirement())
         }
-        val info = runCatching { wifiManager.connectionInfo }.getOrNull()
-            ?: return WifiIdentityRead.Unavailable
+        val info = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Without capabilities from the callback we cannot prove which Wi-Fi
+            // network this read belongs to. Returning the process-wide connection
+            // would be wrong on an Ethernet or secondary-Wi-Fi underlay.
+            if (capabilities == null) return WifiIdentityRead.Blocked(WifiPermissionRequirement.NONE)
+            capabilities.transportInfo as? WifiInfo
+        } else {
+            runCatching { wifiManager.connectionInfo }.getOrNull()
+        }) ?: return if (hasBackgroundLocationPermission(context)) {
+            WifiIdentityRead.Blocked(WifiPermissionRequirement.NONE)
+        } else {
+            WifiIdentityRead.Blocked(WifiPermissionRequirement.BACKGROUND_LOCATION)
+        }
         val identity = normalizeObservedWifi(
             ssid = runCatching { info.ssid }.getOrNull(),
             bssid = runCatching { info.bssid }.getOrNull(),

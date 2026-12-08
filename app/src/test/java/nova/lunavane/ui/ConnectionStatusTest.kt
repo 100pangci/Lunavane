@@ -246,6 +246,25 @@ class ConnectionStatusTest {
         assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
     }
 
+    @Test
+    fun `a failed configuration keeps the session an error even while a target is installed`() {
+        // The old TUN can still carry some traffic under the fail-closed filter; the
+        // UI must not present that as a healthy connection.
+        val state = multiNetworkState(runtime("aaaaaaaaaaaaaaaa")).copy(
+            status = "Configuration error",
+            lastError = "Route exclusions exceed the Android route limit",
+        )
+
+        assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
+    }
+
+    @Test
+    fun `a failed configuration on the legacy path is an error`() {
+        val state = authorizedState().copy(status = "Configuration error")
+
+        assertEquals(ConnectionStatus.ERROR, deriveConnectionStatus(state))
+    }
+
     private fun authorizedState(
         recoveryPhase: NetworkRecoveryPhase = NetworkRecoveryPhase.READY,
     ): TunnelUiState = TunnelUiState(
