@@ -34,6 +34,8 @@
 - Compose 设置页独立编辑应用分流、逐网络接受策略、默认出口、自定义路由、排除、DNS 和 MTU 上限。已安装应用目录由单线程执行器读取，不在主线程枚举包或加载图标。`QUERY_ALL_PACKAGES` 用于完整显示系统/无启动器应用及包名；查询结果不离开设备。
 - `ZeroTierVpnService` 在 CONNECT 与 SYNC 使用同一份策略。在活动会话保存策略会复用 `ACTION_SYNC_NETWORKS`、配置修订和 TUN 重规划，不重建 Core。`sameAndroidTunSettings()` 必须包含所有影响应用过滤、安装/排除路由、DNS 传输和 MTU 的字段，避免错误复用旧接口视图。
 - `MultiNetworkRouting` 先应用逐网络接受策略并验证自定义下一跳，再进行现有全局前缀冲突、LPM 与源地址归属计算。API 33+ 的系统排除路由与 API 26–32 CIDR 差集保持等效；超路由数上限时不得安装部分 VPN 路由。
+- 路由规划失败分三层表达：新计划（期望配置）、Android 实际安装的旧 `TunLink`/路由，以及包转发层的有效策略。超限或 `VpnService.Builder` 拒绝新接口时保留旧接口，但把新计划作为 `AppliedTun.filter` 交给调度器：源地址、目标路由和排除前缀任一项与新计划不一致的包直接丢弃，绝不因旧路由仍在而静默放行新策略禁止的流量。包视图（`appliedTun`）必须同步切换到该受约束视图，而不只是更新 UI；应用分流集合变化无法在旧接口上执行时必须关闭旧接口（fail closed）。此时状态发布为 `Configuration error` 并设置 `lastError`，同时按 SYNC 失败结束调用方的等待。
+- 物理 LAN 排除前缀只从同一套 `NetworkCallback` 的 `NetworkCapabilities` + `LinkProperties` 观测生成，并在 TUN 快照（`TunInputs.physicalLanPrefixes`）中与 `routingRevision` 一起校验；回调不再依赖可能过期的同步 `ConnectivityManager` 查询。次要 Wi‑Fi/Ethernet 接口出现或消失会单独触发 TUN 重算，不重建 Core。
 - `ClientConfigurationCodec` 定义 UTF-8、2 MiB 上限和版本化 JSON。导入预览后，网络资料、流量策略、Moon 请求/导入元数据和外观用一个 SharedPreferences Editor 提交；节点身份、World 二进制和开机策略不进入文件。提交失败时回滚旧偏好并报告错误。配置导入后活动 VPN 通过异步 SYNC 更新。
 
 ### Lunavane 本地帧补丁

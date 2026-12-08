@@ -73,6 +73,7 @@ class ZeroTierVpnService : VpnService() {
         const val ACTION_IMPORT_MOON = "nova.lunavane.IMPORT_MOON"
         const val ACTION_REMOVE_MOON_FILE = "nova.lunavane.REMOVE_MOON_FILE"
         const val ACTION_RESTART_INFRASTRUCTURE = "nova.lunavane.RESTART_INFRASTRUCTURE"
+        const val ACTION_RESTART_SESSION = "nova.lunavane.RESTART_SESSION"
         const val EXTRA_WORLD_BYTES = "world_bytes"
         const val EXTRA_WORLD_SOURCE = "world_source"
         const val EXTRA_NETWORK_ID = "network_id"
@@ -172,10 +173,14 @@ class ZeroTierVpnService : VpnService() {
     private val pendingNeighborBudget = PacketWorkBudget(512, 4L * 1024 * 1024)
     private val packetDiagnosticKeys = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var targets = NetworkTargets()
+    // CONNECT request that owns the current session generation, used to report a
+    // terminal failure to the pending UI action.
+    @Volatile private var sessionConnectRequestId = 0L
     // Changed under lifecycleLock. Includes member/config changes and policy changes.
     private var routingRevision = 0L
     // Last physical LAN prefix set used for exclusions; a change forces a TUN replan even when
     // the active underlay candidate is unchanged (secondary interface appeared or disappeared).
+    // Owned by refreshPhysicalLanExclusions/rebuildTun, sourced only from networkObservations.
     private var lastPhysicalLanPrefixes: List<IpPrefix>? = null
     private var scheduledTunSession: Long? = null
     private val coreHandle = CoreHandleSlot()
@@ -233,7 +238,11 @@ class ZeroTierVpnService : VpnService() {
                 intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(),
                 startId,
             )
-            ACTION_RESTART_INFRASTRUCTURE -> restartForInfrastructureChange(startId)
+            ACTION_RESTART_INFRASTRUCTURE -> restartSession(startId)
+            ACTION_RESTART_SESSION -> restartSession(
+                startId,
+                connectRequestId = intent.getLongExtra(EXTRA_CONNECT_REQUEST_ID, 0L),
+            )
             ACTION_CONNECT -> startOrSyncNetworks(intent, startId)
             ACTION_SYNC_NETWORKS -> syncNetworks(intent, startId)
         }
@@ -254,11 +263,30 @@ class ZeroTierVpnService : VpnService() {
             return
         }
         if (desired.isEmpty()) {
-            TunnelState.update { it.copy(connectRequestId = maxOf(it.connectRequestId, requestId)) }
+            reportOperationFailure(
+                kind = "CONNECT",
+                requestId = requestId,
+                message = "No enabled network is available to connect",
+            )
+            // No session was created; tell automation explicitly so its STARTING
+            // transition cannot linger until a timeout.
+            ConnectionAutomationRuntime.notifyVpnRunning(this, false)
             stopSelf(startId)
             return
         }
-        startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
+        val foreground = runCatching {
+            startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
+        }.isSuccess
+        if (!foreground) {
+            reportOperationFailure(
+                kind = "CONNECT",
+                requestId = requestId,
+                message = "Android refused to start the VPN foreground service",
+            )
+            ConnectionAutomationRuntime.notifyVpnRunning(this, false)
+            stopSelf(startId)
+            return
+        }
         if (!intent.getBooleanExtra(EXTRA_AUTOMATION_CONNECT, false)) {
             TunnelState.update {
                 it.copy(automationStoppedSession = false, automationSuspendedProfile = "")
@@ -266,6 +294,7 @@ class ZeroTierVpnService : VpnService() {
         }
         synchronized(lifecycleLock) {
             sessionGeneration.incrementAndGet()
+            sessionConnectRequestId = requestId
             targets = NetworkTargets(
                 ids = desired,
                 routeRules = profile.routeRules,
@@ -282,7 +311,9 @@ class ZeroTierVpnService : VpnService() {
             }
         }
         ConnectionAutomationRuntime.notifyVpnAuthorization(this, true)
-        ConnectionAutomationRuntime.notifyVpnRunning(this, true)
+        // The runtime is reported as running only after the Core is created and the
+        // configured networks were reconciled (see startTunnel), so a failed start
+        // keeps the trusted-Wi-Fi recovery intent for a bounded retry.
         startTunnel()
     }
 
@@ -296,6 +327,11 @@ class ZeroTierVpnService : VpnService() {
         val session = synchronized(lifecycleLock) {
             if (stopping.get() || !TunnelState.state.value.tunnelActive) {
                 acknowledgeSync(requestId)
+                reportOperationFailure(
+                    "SYNC",
+                    requestId,
+                    "The VPN session is not running; the requested change was not applied",
+                )
                 stopSelf(startId)
                 return
             }
@@ -369,14 +405,23 @@ class ZeroTierVpnService : VpnService() {
                 if (!isCurrentCore(session, handle)) return@executeCoreTask
                 reconcileMembership(session, handle)
                 schedulePeerRefresh(session, handle)
+                if (isCurrentCore(session, handle)) {
+                    // The session exists: Core is created, membership was applied and
+                    // no exception was thrown. Only now may automation consume a
+                    // recovery intent or clear its STARTING transition.
+                    ConnectionAutomationRuntime.notifyVpnRunning(this, true)
+                }
             } catch (exception: Exception) {
                 if (isCurrentSession(session)) {
+                    val message = exception.cause?.message ?: exception.message
+                        ?: "Unable to start the tunnel"
                     publishForSession(
                         session,
                         null,
                         "Failed",
-                        exception.cause?.message ?: exception.message ?: "Unable to start the tunnel",
+                        message,
                     ) { it.copy(nodeState = NodeState.FAILED) }
+                    reportOperationFailure("CONNECT", sessionConnectRequestId, message)
                     stopTunnel(expectedSession = session)
                 }
             }
@@ -450,9 +495,18 @@ class ZeroTierVpnService : VpnService() {
         )
     }
 
-    private fun restartForInfrastructureChange(startId: Int) {
+    private fun restartSession(startId: Int, connectRequestId: Long = 0L) {
         if (!TunnelState.state.value.tunnelActive || stopping.get()) {
-            stopSelf(startId)
+            if (connectRequestId > 0L) {
+                startOrSyncNetworks(
+                    Intent(this, ZeroTierVpnService::class.java)
+                        .setAction(ACTION_CONNECT)
+                        .putExtra(EXTRA_CONNECT_REQUEST_ID, connectRequestId),
+                    startId,
+                )
+            } else {
+                stopSelf(startId)
+            }
             return
         }
         val session = sessionGeneration.get()
@@ -460,8 +514,11 @@ class ZeroTierVpnService : VpnService() {
             if (!isCurrentSession(session)) return
             stopTunnel(keepForeground = true, expectedSession = session, internalRestart = true)
             runCatching { setUnderlyingNetworks(emptyArray()) }
-            synchronized(lifecycleLock) { stopping.set(false) }
-            publish("Reconnecting", "Restarting ZeroTier with the selected infrastructure") {
+            synchronized(lifecycleLock) {
+                stopping.set(false)
+                if (connectRequestId > 0L) sessionConnectRequestId = connectRequestId
+            }
+            publish("Reconnecting", "Restarting the ZeroTier session") {
                 it.copy(
                     tunnelActive = true,
                     nodeReady = false,
@@ -469,6 +526,7 @@ class ZeroTierVpnService : VpnService() {
                     targetNetworkIds = targets.textIds,
                     rebuildingUnderlay = true,
                     underlayTransport = null,
+                    connectRequestId = maxOf(it.connectRequestId, connectRequestId),
                 )
             }
             startTunnel()
@@ -1489,7 +1547,7 @@ class ZeroTierVpnService : VpnService() {
         }
         // The prefix set only matters while the user asked to exclude the physical LAN.
         if (!excludePhysicalLan) return
-        val current = currentPhysicalLanPrefixes()
+        val current = physicalLanPrefixesFromObservations()
         val changed = synchronized(lifecycleLock) {
             if (!isCurrentCore(session, handle)) return
             // allNetworks() ordering is not guaranteed; compare the prefix sets.
@@ -1876,9 +1934,16 @@ class ZeroTierVpnService : VpnService() {
         val revision: Long,
         val desired: NetworkTargets,
         val ports: Map<Long, ConfiguredNetwork>,
+        /**
+         * Physical LAN prefixes as observed by the same NetworkCallback that feeds
+         * underlay selection. Captured in the snapshot so a delayed callback can
+         * never overwrite a newer plan with stale exclusions.
+         */
+        val physicalLanPrefixes: List<IpPrefix>,
     )
 
     private fun rebuildTun(session: Long, handle: Long) {
+        val physicalLanPrefixes = physicalLanPrefixesFromObservations()
         val inputs = synchronized(lifecycleLock) {
             if (!isCurrentCore(session, handle)) return
             TunInputs(
@@ -1887,6 +1952,7 @@ class ZeroTierVpnService : VpnService() {
                 contexts.values.filter { it.id in targets.ids }.mapNotNull { context ->
                     context.configured?.let { context.id to it }
                 }.toMap(),
+                physicalLanPrefixes,
             )
         }
         val packageSnapshot = runCatching {
@@ -1897,13 +1963,11 @@ class ZeroTierVpnService : VpnService() {
             packageSnapshot,
             packageName,
         )
-        val physicalLanPrefixes = currentPhysicalLanPrefixes()
-        synchronized(lifecycleLock) { lastPhysicalLanPrefixes = physicalLanPrefixes }
         val plan = MultiNetworkRouting.build(
             configs = inputs.ports.values.map { it.config },
             rules = inputs.desired.routeRules,
             traffic = inputs.desired.trafficRouting,
-            physicalLanPrefixes = physicalLanPrefixes,
+            physicalLanPrefixes = inputs.physicalLanPrefixes,
             supportsRouteExclusion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
             applicationRouting = applicationRouting,
         )
@@ -1918,6 +1982,10 @@ class ZeroTierVpnService : VpnService() {
         }
         synchronized(lifecycleLock) {
             if (!isCurrentCore(session, handle) || routingRevision != inputs.revision) return
+            // The accepted snapshot is now the baseline the next callback compares
+            // against. Only this owner writes it, so a stale observation cannot
+            // regress the exclusion decision.
+            lastPhysicalLanPrefixes = inputs.physicalLanPrefixes
         }
         var applyError: String? = null
         var newLink: TunLink? = null
@@ -1928,12 +1996,32 @@ class ZeroTierVpnService : VpnService() {
         // the old TUN. The planner already recorded the conflict; the previous plan stays published.
         if (planRejectedByRouteLimit(plan.tun)) {
             val blocked = plan.tun.routeExpansionError
+            // Keep the old Android interface (the planner's routes cannot be installed),
+            // but constrain the dispatcher to the new policy. The old view may only
+            // continue to forward where the rejected plan still routes identically;
+            // everything the new policy forbids is dropped instead of leaking through
+            // the previous routes.
+            val filtered = old?.takeIf { it.link.alive }?.let {
+                AppliedTun(it.link, it.plan, it.ports, plan)
+            }
             synchronized(tunOutputLock) {
                 synchronized(lifecycleLock) {
                     if (!isCurrentCore(session, handle)) return
-                    if (routingRevision == inputs.revision) publishNetworks(plan, old, blocked, session)
+                    if (routingRevision == inputs.revision) {
+                        // The dispatcher must actually use the constrained view. Merely
+                        // publishing it would leave appliedTun (the reader's source of
+                        // truth) forwarding through the old policy.
+                        appliedTun = filtered
+                        publishNetworks(plan, filtered, blocked, session)
+                    }
                 }
             }
+            if (filtered == null) {
+                // No old interface can be constrained safely: fail closed by taking
+                // the surviving TUN down instead of forwarding under stale routes.
+                old?.link?.close()
+            }
+            reportOperationFailure("SYNC", targets.syncRequestId, blocked.orEmpty())
             scheduleNotificationUpdate(session)
             return
         }
@@ -1952,9 +2040,15 @@ class ZeroTierVpnService : VpnService() {
             }
         } catch (exception: Exception) {
             applyError = exception.message ?: "Android rejected the merged TUN configuration"
-            old?.takeIf {
-                it.link.alive && it.plan.tun.applicationRouting == plan.tun.applicationRouting
-            }?.let { AppliedTun(it.link, it.plan, it.ports, plan) }
+            // The packet dispatcher can enforce the new IP policy on the old view, but
+            // the per-application set lives in the OS VPN builder and cannot be changed
+            // without establishing a new interface. If that set changed, keeping the
+            // old interface would keep forwarding for applications the new policy
+            // removed: fail closed and take the interface down instead.
+            val applicationRoutingChanged = old?.plan?.tun?.applicationRouting != plan.tun.applicationRouting
+            old?.takeIf { it.link.alive && !applicationRoutingChanged }?.let {
+                AppliedTun(it.link, it.plan, it.ports, plan)
+            }
         }
         synchronized(tunOutputLock) {
             synchronized(lifecycleLock) {
@@ -1979,6 +2073,12 @@ class ZeroTierVpnService : VpnService() {
                 DiagnosticLog.append("Updated ZeroTier route dispatch without replacing Android TUN")
             }
         }
+        // A plan that could not be established is a failed sync too, not only a UI
+        // error string: the caller that saved the policy must be able to see that it
+        // did not reach the live session.
+        applyError?.let { error ->
+            reportOperationFailure("SYNC", targets.syncRequestId, error)
+        }
         if (newLink != null) {
             updateUnderlyingNetworksForCore(session, handle, socketNetwork?.let { arrayOf(it) } ?: emptyArray())
         }
@@ -1996,8 +2096,15 @@ class ZeroTierVpnService : VpnService() {
         }
     }
 
-    private fun currentPhysicalLanPrefixes(): List<IpPrefix> = runCatching {
-        val connectivity = getSystemService(ConnectivityManager::class.java)
+    /**
+     * Physical LAN prefixes for route exclusions, sourced only from the
+     * NetworkCallback observations (`NetworkCapabilities` + `LinkProperties`).
+     *
+     * Deliberately not a synchronous `ConnectivityManager.allNetworks()` query from a
+     * callback: those results can be older than the callback being processed, and the
+     * snapshot must describe the same physical environment as the underlay candidate.
+     */
+    private fun physicalLanPrefixesFromObservations(): List<IpPrefix> {
         val localRanges = listOf(
             "10.0.0.0/8",
             "172.16.0.0/12",
@@ -2006,30 +2113,28 @@ class ZeroTierVpnService : VpnService() {
             "fc00::/7",
             "fe80::/10",
         ).mapNotNull { IpPrefix.parse(it) }
-        connectivity.allNetworks.asSequence()
-            .filter { network ->
-                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@filter false
-                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+        val linkAddresses = synchronized(networkCandidateLock) {
+            networkObservations.values.flatMap { observation ->
+                val capabilities = observation.capabilities ?: return@flatMap emptyList()
+                val isPhysicalLan = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                     (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                if (!isPhysicalLan) return@flatMap emptyList()
+                observation.linkProperties?.linkAddresses.orEmpty()
             }
-            .flatMap { network ->
-                connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().asSequence()
-            }
-            .mapNotNull { linkAddress ->
-                val host = linkAddress.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                val address = IpAddress.parse(host) ?: return@mapNotNull null
-                val prefix = IpPrefix.of(address, linkAddress.prefixLength) ?: return@mapNotNull null
-                prefix.takeIf { candidate ->
-                    localRanges.any { range ->
-                        range.version == candidate.version && range.contains(candidate.address) &&
-                            candidate.prefixLength >= range.prefixLength
-                    }
+        }
+        return linkAddresses.mapNotNull { linkAddress ->
+            val host = linkAddress.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+            val address = IpAddress.parse(host) ?: return@mapNotNull null
+            val prefix = IpPrefix.of(address, linkAddress.prefixLength) ?: return@mapNotNull null
+            prefix.takeIf { candidate ->
+                localRanges.any { range ->
+                    range.version == candidate.version && range.contains(candidate.address) &&
+                        candidate.prefixLength >= range.prefixLength
                 }
             }
-            .distinct()
-            .toList()
-    }.getOrDefault(emptyList())
+        }.distinct()
+    }
 
     private fun establishTun(spec: TunSpecification): ParcelFileDescriptor {
         val builder = Builder()
@@ -2118,6 +2223,10 @@ class ZeroTierVpnService : VpnService() {
         val previous = TunnelState.state.value
         val status = when {
             error != null && applied == null -> "Tunnel error"
+            // The new policy could not be installed; the old interface is still
+            // forwarding only where the filtered policy allows it. Report the failed
+            // application explicitly instead of showing a healthy connection.
+            error != null -> "Configuration error"
             previous.status == "Offline" ||
                 (previous.status == "Degraded" && previous.recoveryPhase != NetworkRecoveryPhase.READY) -> previous.status
             previous.recoveryPhase == NetworkRecoveryPhase.EXHAUSTED -> "Degraded"
@@ -2128,7 +2237,7 @@ class ZeroTierVpnService : VpnService() {
             it.copy(
                 status = status,
                 detail = error ?: "${runtime.values.count { network -> network.installed }}/${targets.ids.size} target networks installed in TUN",
-                lastError = error.takeIf { applied == null },
+                lastError = error.takeIf { applied == null || applied.filter != null },
                 tunConfigurationError = error,
                 networks = runtime,
                 targetNetworkIds = targets.textIds,
@@ -2163,6 +2272,24 @@ class ZeroTierVpnService : VpnService() {
 
     private fun acknowledgeSync(requestId: Long) {
         if (requestId > 0L) TunnelState.update { it.copy(networkSyncRequestId = maxOf(it.networkSyncRequestId, requestId)) }
+    }
+
+    /**
+     * Publishes a terminal failure for a caller-visible operation. The request id is
+     * part of the result so a late failure from an older request cannot finish a
+     * newer pending action.
+     */
+    private fun reportOperationFailure(kind: String, requestId: Long, message: String) {
+        if (requestId <= 0L) return
+        TunnelState.update { current ->
+            current.copy(
+                operationFailureRequestId = maxOf(current.operationFailureRequestId, requestId),
+                operationFailureKind = kind,
+                operationFailureMessage = message,
+                lastError = if (kind == "CONNECT") message else current.lastError,
+            )
+        }
+        DiagnosticLog.append("$kind request failed: $message")
     }
 
     private fun readTunPackets(link: TunLink, session: Long, handle: Long) {
@@ -3002,6 +3129,14 @@ class ZeroTierVpnService : VpnService() {
                     current.sessionStopCompletedRequestId,
                     stopRequestId,
                 ),
+                // Only a real termination ends an in-flight CONNECT. An internal
+                // restart immediately creates a successor session with the same
+                // intent to be running, so it must not report the start as lost.
+                stoppedConnectRequestId = if (reportStopped) {
+                    maxOf(current.stoppedConnectRequestId, current.connectRequestId)
+                } else {
+                    current.stoppedConnectRequestId
+                },
                 coreStopComplete = completed >= current.sessionStopGeneration,
             )
         }
