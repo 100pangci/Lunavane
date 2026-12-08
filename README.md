@@ -22,8 +22,10 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 支持多个 Moon Orbit 请求与 Moon World 文件管理：可通过系统文件选择器导入/导出 Moon，查看 World ID、Root、稳定端点和来源；本地删除 Moon 文件不会发送 Deorbit，也不会删除保存的 Orbit 请求。Moon 定义是否已加载始终显示为待确认，不根据 Peer 可见性推测。
 - 在设置中管理官方或自定义 Planet，并导入、导出、切换、删除自定义文件。切换 Planet 会在会话运行时完整重建 Core、TUN 和 UDP socket；节点身份目录保持不变。导入会检查文件结构、类型和大小，并在已有同 ID World 时要求 Core 的签名更新校验通过；首次导入没有既有签名密钥可供本应用认证。
 - 开机启动和开机自动连接默认关闭。启用自动连接后，系统广播只复用现有 VPN 服务入口、完整恢复已启用网络；需要 VPN 授权时会通过通知引导打开应用，不会从后台自动打开 Activity。手动断开后，本次开机期间不再自动重连。Android Always-on VPN 未宣告为受支持。
+- **设置 → 连接自动化** 提供移动数据自动连接和可信 Wi-Fi 两项默认关闭的规则，以及暂停/恢复和快捷设置磁贴。两项规则只决定 VPN 会话是否存在，不改变数据面：单 Core、统一 TUN、多网络路由、应用过滤和底网完整恢复全部沿用既有实现。移动数据仅在蜂窝是当前活动的物理传输时启动会话；切回普通 Wi-Fi 不会断开。
+- 可信 Wi-Fi 支持多条规则（唯一 ID、显示名、SSID、可选 BSSID 集合、仅 SSID 或 SSID+BSSID 匹配、逐条启用）。位于匹配的可信网络时，稳定性窗口后完整停止 Core/TUN/UDP 并保留恢复意图，离开后自动重连；同一 SSID 多 BSSID 漫游不会抖动；未知、空白或被系统掩码的 SSID/BSSID 永不视为可信。可信网络上的手动连接是临时覆盖，直到用户断开或网络变化。手动断开优先级最高，并抑制本次开机的自动连接。
 - 定时通过 Native worker 只读查询 Core Peer 列表，显示 Peer 地址、角色、版本、延迟和路径；查询在 Native worker 上串行执行，并释放 Core 返回的查询结果。Peer 信息是节点级的，不证明某个 Peer 属于某一网络。
-- 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、启用/禁用成员关系、逐网络配置、路由规则和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角。
+- 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**Moon** 和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页负责网络 ID 输入、启用/禁用成员关系、逐网络配置、路由规则和 Peer 详情；Moon 页负责 Orbit/Deorbit；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角；首页还会显示可信 Wi-Fi 暂停、自动化暂停、等待网络、等待 VPN 授权和后台监听受限等真实自动化状态，可信暂停使用与普通断开不同的卡片样式。
 - 连接状态由节点、各虚拟网络、恢复阶段和错误状态共同推导，区分未连接、连接中、等待授权、已连接、切换网络、恢复中、恢复失败和连接错误；仅在至少一个网络已授权、实际安装且恢复阶段就绪时把该网络计为已连接，不会只凭 VPN 隧道存在就宣称连接成功。
 - 支持跟随系统、浅色和深色外观，以及 Android 12 及以上的动态取色；可关闭动态取色回退到内置品牌配色。界面提供英文和简体中文，界面文案均由 Android 字符串资源提供（LEAF/MOON/PLANET 等协议角色名和原始诊断数据除外）。
 - 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页提供流量分流、配置导入导出、外观、开机策略、Planet/Moon 基础设施、版本、项目说明、GitHub 仓库和第三方开源许可入口。流量诊断显示实际应用分流、安装路由、排除前缀、DNS 模式/传输和策略错误。
@@ -189,6 +191,7 @@ Manifest 声明的权限：
 - `FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_SPECIAL_USE`：维持用户主动建立的 VPN 前台服务。
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - `QUERY_ALL_PACKAGES`：为应用分流设置读取完整已安装应用目录，支持系统应用、无启动器应用、包名搜索和失效条目显示；查询在后台执行，目录只用于本机策略与界面，不上传。
+- `NEARBY_WIFI_DEVICES`（`neverForLocation`，Android 13+）与 `ACCESS_FINE_LOCATION`（`maxSdkVersion="32"`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。移动数据自动连接不依赖位置权限。应用不扫描 Wi-Fi、不持续定位，也不读取或保存 Wi-Fi 密码。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
 应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、客户端流量策略、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。`QUERY_ALL_PACKAGES` 仅用于本机应用选择和分流策略；应用目录、包名和流量策略不会上传。配置 JSON 是用户主动选择导出的文件，可能包含网络 ID、应用包名、路由、DNS、Moon 请求及来源名称；应按敏感配置妥善保管。导出文件不含身份私钥或 World 二进制。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。
@@ -217,7 +220,7 @@ Manifest 声明的权限：
 
 ## 多网络真机验收建议
 
-本地验证：178 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、54 条警告，Debug APK 构建成功。当前未连接真机或模拟器，未执行 Android VPN 路由、应用过滤和底层网络验收。结果及完整步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)。
+本地验证：232 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、69 条警告，Debug APK 构建成功。当前未连接真机或模拟器，未执行 Android VPN 路由、应用过滤、连接自动化与底层网络验收。多网络步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)；移动数据、可信 Wi-Fi、开机与后台生命周期步骤见[智能连接设备验收清单](docs/smart-connectivity-device-testing.md)。
 
 快速验收：
 
@@ -257,6 +260,8 @@ adb logcat -s ZeroTierNova
 - `app/src/main/java/nova/lunavane/TunnelState.kt`：可观察的 UI 状态，以及节点、多网络摘要、恢复阶段、Peer、DNS、MTU、Moon 操作结果等只读字段。
 - `app/src/main/java/nova/lunavane/vpn/ZeroTierVpnService.kt`：VPN 生命周期、单一 Core/统一 TUN、逐网络 Join/Leave、UDP socket、TUN 转发、邻居解析、物理网络切换、World Core 操作与 Peer 刷新。
 - `BootCompletedReceiver.kt`、`BootStartup.kt`：默认关闭的开机决策、Boot ID 去重、手动断开抑制及授权/启动提示。
+- `app/src/main/java/nova/lunavane/automation/`：纯 Kotlin 连接自动化状态机（`ConnectionAutomationPolicy`）、串行控制器（`ConnectionAutomationController`）、物理网络监听器、Wi-Fi 身份/权限读取、设置与运行时持久化、后台监听前台服务和快捷设置磁贴。
+- `app/src/main/java/nova/lunavane/ui/TrustedWifiScreen.kt`、`AutomationText.kt`：可信 Wi-Fi 管理页面与自动化状态文案映射。
 - `WorldInfrastructure.kt`、`MoonStore.kt`：World 结构解析、本地文件原子存储、来源元数据、Planet 模式选择和 Moon 文件/Orbit 请求分离。
 - `app/src/main/java/nova/lunavane/vpn/NetworkContext.kt`、`NetworkMembership.kt`、`NetworkPort.kt`：网络会话上下文、配置世代、成员关系差异和逐网络端口。
 - `app/src/main/java/nova/lunavane/vpn/MultiNetworkRouting.kt`：地址族、全局 LPM、相同前缀冲突、源地址归属、逐网络策略、自定义路由、DNS profile、排除路由和统一 TUN MTU 的纯逻辑决策。
@@ -271,12 +276,15 @@ adb logcat -s ZeroTierNova
 - `app/src/test/java/nova/lunavane/vpn/`：本地 JVM 单元测试，覆盖会话校验、发送结果、恢复策略和调度、候选选择、包预算、Peer 解析、多网络路由决策、网络成员关系和网络端口。
 - `app/src/test/java/nova/lunavane/ui/`：连接状态推导、输入校验和 Moon 分组的本地单元测试。
 - `app/src/test/java/nova/lunavane/NetworkProfilesTest.kt`：网络列表迁移、去重、重命名、选择、删除、排序、最近使用、启用集合和路由规则状态。
-- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md`、`docs/advanced-traffic-routing.md`、`docs/configuration-format.md` 与 `docs/multi-network-device-testing.md`：多网络架构、客户端路由与流量策略、配置文件契约和扩展设备验收清单。
-- `docs/v0.10.0-release-notes.md`、`docs/v0.11.0-release-notes.md`、`docs/v0.12.0-release-notes.md`：各阶段发布说明草稿。
+- `docs/multi-network-architecture.md`、`docs/multi-network-routing.md`、`docs/advanced-traffic-routing.md`、`docs/configuration-format.md`、`docs/smart-connectivity.md`、`docs/multi-network-device-testing.md` 与 `docs/smart-connectivity-device-testing.md`：多网络架构、客户端路由与流量策略、配置文件契约、连接自动化契约和设备验收清单。
+- `docs/v0.10.0-release-notes.md`、`docs/v0.11.0-release-notes.md`、`docs/v0.12.0-release-notes.md` 与 `docs/v0.13.0-release-notes.md`：各阶段发布说明草稿。
 
 ## 已知限制
 
 - 多网络尚未执行设备验收，不能据 JVM、Lint 和构建结果确认 Wi-Fi/蜂窝与双 SIM 切换、覆盖升级或长时间高负载下的稳定性。
+- 连接自动化尚未执行设备验收。可信 Wi-Fi 匹配依赖 Android 提供的 SSID/BSSID；无权限、系统位置关闭（旧版本）或厂商限制下会返回未知身份，此时规则不会匹配，也不会自动断开。
+- 应用被强制停止或进程被系统终止后，ConnectivityManager 回调停止送达，直到用户重新打开应用或系统重新启动前台服务。应用不绕过强制停止，也不要求禁用电池优化。
+- 移动数据自动连接依赖 Android 报告蜂窝为活动物理网络；部分厂商系统在 Wi-Fi 与蜂窝并存时行为不同，需按设备验收清单确认。
 - CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
 - 已验证环境不代表 IPv6、所有 Android 厂商系统、所有网络或所有 ZeroTier 拓扑均已验证。
 - 多个网络共享一个 Core 和一个统一 TUN。单个物理底层网络异常会触发整个会话重建，期间所有网络短暂中断；网络之间不是故障隔离的独立隧道。

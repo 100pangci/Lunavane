@@ -36,12 +36,13 @@ internal fun ConfigurationSettingsScreen(
     preview: ConfigurationImportSession?,
     importError: String?,
     onImport: () -> Unit,
-    onExport: () -> Unit,
+    onExport: (Boolean) -> Unit,
     onDismissPreview: () -> Unit,
-    onApply: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
+    onApply: (ConfigurationApplyMode, Boolean, Boolean, Boolean, Boolean) -> Boolean,
 ) {
     val importCompleteMessage = stringResource(R.string.configuration_import_complete)
     val exportCompleteMessage = stringResource(R.string.configuration_export_complete)
+    var includeTrustedWifiInExport by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -60,7 +61,20 @@ internal fun ConfigurationSettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
+            ConfigurationToggle(
+                title = stringResource(R.string.automation_export_wifi_option),
+                checked = includeTrustedWifiInExport,
+                onCheckedChange = { includeTrustedWifiInExport = it },
+            )
+            Text(
+                stringResource(R.string.automation_export_includes_wifi),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = { onExport(includeTrustedWifiInExport) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(stringResource(R.string.configuration_export))
             }
             OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
@@ -81,6 +95,7 @@ internal fun ConfigurationSettingsScreen(
         var preferImported by rememberSaveable(preview) { mutableStateOf(false) }
         var includeTraffic by rememberSaveable(preview) { mutableStateOf(false) }
         var includeAppearance by rememberSaveable(preview) { mutableStateOf(false) }
+        var includeTrustedWifi by rememberSaveable(preview) { mutableStateOf(false) }
         var applyFailed by rememberSaveable(preview) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = onDismissPreview,
@@ -112,7 +127,18 @@ internal fun ConfigurationSettingsScreen(
                     if (preview.trafficRoutingConflict) {
                         Text(stringResource(R.string.configuration_traffic_conflict))
                     }
+                    if (preview.conflictingTrustedWifiIds.isNotEmpty()) {
+                        Text(stringResource(R.string.configuration_trusted_wifi_conflicts))
+                        preview.conflictingTrustedWifiIds.sorted().forEach { id ->
+                            Text(id, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     Text(stringResource(R.string.configuration_import_boot_notice))
+                    Text(
+                        stringResource(R.string.automation_import_never_enables),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     ConfigurationModeChoice(
                         label = stringResource(R.string.configuration_merge),
                         selected = mode == ConfigurationApplyMode.MERGE,
@@ -125,6 +151,7 @@ internal fun ConfigurationSettingsScreen(
                             mode = ConfigurationApplyMode.OVERWRITE
                             includeTraffic = true
                             includeAppearance = true
+                            includeTrustedWifi = preview.document.trustedWifi.profiles.isNotEmpty()
                             applyFailed = false
                         },
                     )
@@ -143,6 +170,13 @@ internal fun ConfigurationSettingsScreen(
                         checked = includeAppearance,
                         onCheckedChange = { includeAppearance = it },
                     )
+                    if (preview.document.trustedWifi.profiles.isNotEmpty()) {
+                        ConfigurationToggle(
+                            title = stringResource(R.string.automation_import_wifi_option),
+                            checked = includeTrustedWifi,
+                            onCheckedChange = { includeTrustedWifi = it },
+                        )
+                    }
                     if (applyFailed) {
                         Text(
                             stringResource(R.string.configuration_apply_failed),
@@ -153,8 +187,18 @@ internal fun ConfigurationSettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (onApply(mode, preferImported, includeTraffic, includeAppearance)) onDismissPreview()
-                    else applyFailed = true
+                    if (onApply(
+                            mode,
+                            preferImported,
+                            includeTraffic,
+                            includeAppearance,
+                            includeTrustedWifi,
+                        )
+                    ) {
+                        onDismissPreview()
+                    } else {
+                        applyFailed = true
+                    }
                 }) { Text(stringResource(R.string.configuration_apply)) }
             },
             dismissButton = {

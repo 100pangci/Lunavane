@@ -1,0 +1,569 @@
+package nova.lunavane.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import nova.lunavane.R
+import nova.lunavane.automation.AutomationPhase
+import nova.lunavane.automation.AutomationState
+import nova.lunavane.automation.TrustedWifiMatchMode
+import nova.lunavane.automation.TrustedWifiProfile
+import nova.lunavane.automation.generateTrustedProfileId
+import nova.lunavane.automation.normalizeBssid
+import nova.lunavane.automation.normalizeObservedSsid
+import nova.lunavane.ui.components.ClickableRow
+import nova.lunavane.ui.components.DataRow
+import nova.lunavane.ui.components.EmptyMessage
+import nova.lunavane.ui.components.SectionCard
+import nova.lunavane.ui.components.StatusPill
+import nova.lunavane.ui.components.StatusTone
+
+/** Tri-state identity used by the editor and the "add current Wi-Fi" action. */
+private data class WifiEditorState(
+    val profileId: String,
+    val ssid: String,
+    val name: String,
+    val bssidInputs: List<String>,
+    val matchMode: TrustedWifiMatchMode,
+    val enabled: Boolean,
+    val creating: Boolean,
+)
+
+@Composable
+internal fun TrustedWifiSettingsScreen(
+    automationState: AutomationState,
+    profiles: List<TrustedWifiProfile>,
+    trustedWifiEnabled: Boolean,
+    wifiPermissionDenied: Boolean,
+    permissionRequirement: nova.lunavane.automation.WifiPermissionRequirement?,
+    onSetTrustedWifiEnabled: (Boolean) -> Unit,
+    onSaveProfile: (TrustedWifiProfile) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onSetProfileEnabled: (String, Boolean) -> Unit,
+    onRequestWifiPermission: () -> Unit,
+    onRefreshWifiIdentity: () -> Unit,
+) {
+    var editor by remember { mutableStateOf<WifiEditorState?>(null) }
+    var pendingDelete by rememberSaveable { mutableStateOf("") }
+    val active = automationState.physical.active ==
+        nova.lunavane.automation.PhysicalTransport.WIFI
+    val identity = automationState.physical.wifi
+    val match = automationState.matched
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item {
+            SectionCard(title = stringResource(R.string.automation_current_wifi_title)) {
+                when {
+                    !active || identity?.hasSsid != true -> {
+                        if (wifiPermissionDenied) {
+                            Text(
+                                text = wifiPermissionLabel(
+                                    permissionRequirement
+                                        ?: nova.lunavane.automation.WifiPermissionRequirement.NONE,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(onClick = onRequestWifiPermission) {
+                                Text(stringResource(R.string.automation_permission_grant))
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(R.string.automation_current_wifi_unknown),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    else -> {
+                        DataRow(
+                            label = stringResource(R.string.automation_add_dialog_ssid),
+                            value = identity.ssid.orEmpty(),
+                            monospace = true,
+                        )
+                        val bssid = identity.bssid
+                        DataRow(
+                            label = stringResource(R.string.automation_add_dialog_bssid),
+                            value = bssid ?: stringResource(R.string.automation_physical_identity_unreadable),
+                            monospace = true,
+                        )
+                        Text(
+                            text = when {
+                                match != null -> stringResource(
+                                    R.string.automation_current_match_trusted,
+                                    match.profileName,
+                                )
+                                else -> stringResource(R.string.automation_current_match_none)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (match != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                editor = currentWifiEditor(identity.ssid.orEmpty(), identity.bssid)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.automation_add_current_wifi))
+                        }
+                    }
+                }
+                if (active && identity?.hasSsid == true && match == null && wifiPermissionDenied) {
+                    Text(
+                        text = stringResource(R.string.automation_current_match_unknown),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (automationState.overrideActive) {
+                    Text(
+                        text = stringResource(R.string.automation_current_override),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                } else if (automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
+                    Text(
+                        text = stringResource(R.string.automation_current_suspended),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRefreshWifiIdentity,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_reload))
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.automation_trusted_wifi_title)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = trustedWifiEnabled,
+                            role = Role.Switch,
+                            onValueChange = onSetTrustedWifiEnabled,
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.automation_trusted_wifi_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = trustedWifiEnabled, onCheckedChange = null)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = stringResource(R.string.automation_security_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.automation_default_route_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.automation_profiles_title)) {
+                OutlinedButton(
+                    onClick = { editor = emptyEditor() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.automation_add_manual))
+                }
+            }
+        }
+
+        if (profiles.isEmpty()) {
+            item {
+                SectionCard {
+                    EmptyMessage(stringResource(R.string.automation_profiles_empty))
+                }
+            }
+        } else {
+            item {
+                SectionCard {
+                    profiles.forEachIndexed { index, profile ->
+                        if (index > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                        TrustedProfileRow(
+                            profile = profile,
+                            matched = match?.profileId == profile.id,
+                            onToggle = { enabled -> onSetProfileEnabled(profile.id, enabled) },
+                            onEdit = { editor = profileEditor(profile) },
+                            onDelete = { pendingDelete = profile.id },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    editor?.let { current ->
+        TrustedProfileEditor(
+            state = current,
+            onDismiss = { editor = null },
+            onSave = { profile ->
+                onSaveProfile(profile)
+                editor = null
+            },
+            onChange = { editor = it },
+        )
+    }
+
+    if (pendingDelete.isNotBlank()) {
+        val profile = profiles.firstOrNull { it.id == pendingDelete }
+        AlertDialog(
+            onDismissRequest = { pendingDelete = "" },
+            title = { Text(stringResource(R.string.automation_delete_profile_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    profile?.let {
+                        Text(it.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            it.ssid,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(stringResource(R.string.automation_delete_profile_body))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteProfile(pendingDelete)
+                    pendingDelete = ""
+                }) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = "" }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TrustedProfileRow(
+    profile: TrustedWifiProfile,
+    matched: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(profile.name, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    profile.ssid,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (matched) {
+                StatusPill(
+                    text = stringResource(R.string.automation_current_match_trusted, profile.name),
+                    tone = StatusTone.SUCCESS,
+                )
+            }
+            Switch(
+                checked = profile.enabled,
+                onCheckedChange = onToggle,
+            )
+        }
+        Text(
+            text = when (profile.matchMode) {
+                TrustedWifiMatchMode.SSID -> stringResource(R.string.automation_profile_ssid_only)
+                TrustedWifiMatchMode.SSID_AND_BSSID -> stringResource(
+                    R.string.automation_profile_exact,
+                )
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (profile.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID) {
+            Text(
+                text = stringResource(
+                    R.string.automation_profile_bssid_count,
+                    profile.bssids.size,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            profile.bssids.sorted().forEach { bssid ->
+                Text(
+                    bssid,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onEdit) { Text(stringResource(R.string.automation_action_edit)) }
+            TextButton(onClick = onDelete) {
+                Text(
+                    stringResource(R.string.action_delete),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrustedProfileEditor(
+    state: WifiEditorState,
+    onChange: (WifiEditorState) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (TrustedWifiProfile) -> Unit,
+) {
+    var error by remember { mutableStateOf<String?>(null) }
+    val ssidError = stringResource(R.string.automation_ssid_required)
+    val bssidError = stringResource(R.string.automation_bssid_invalid)
+    val bssidRequired = stringResource(R.string.automation_bssid_required)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringResource(
+                    if (state.creating) R.string.automation_add_dialog_title
+                    else R.string.automation_edit_dialog_title,
+                ),
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = state.ssid,
+                    onValueChange = { onChange(state.copy(ssid = it, creating = false)) },
+                    label = { Text(stringResource(R.string.automation_add_dialog_ssid)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = state.name,
+                    onValueChange = { onChange(state.copy(name = it)) },
+                    label = { Text(stringResource(R.string.automation_add_dialog_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    stringResource(R.string.automation_add_dialog_match_mode),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                MatchModeRow(
+                    label = stringResource(R.string.automation_match_mode_ssid),
+                    summary = stringResource(R.string.automation_match_mode_ssid_summary),
+                    selected = state.matchMode == TrustedWifiMatchMode.SSID,
+                    onClick = {
+                        onChange(state.copy(matchMode = TrustedWifiMatchMode.SSID))
+                    },
+                )
+                MatchModeRow(
+                    label = stringResource(R.string.automation_match_mode_bssid),
+                    summary = stringResource(R.string.automation_match_mode_bssid_summary),
+                    selected = state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID,
+                    onClick = {
+                        val inputs = state.bssidInputs.ifEmpty { listOf("") }
+                        onChange(
+                            state.copy(
+                                matchMode = TrustedWifiMatchMode.SSID_AND_BSSID,
+                                bssidInputs = inputs,
+                            ),
+                        )
+                    },
+                )
+                if (state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID) {
+                    state.bssidInputs.forEachIndexed { index, value ->
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { updated ->
+                                onChange(
+                                    state.copy(
+                                        bssidInputs = state.bssidInputs.toMutableList().also {
+                                            it[index] = updated
+                                        },
+                                    ),
+                                )
+                            },
+                            label = { Text(stringResource(R.string.automation_add_dialog_bssid)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            onChange(state.copy(bssidInputs = state.bssidInputs + ""))
+                        },
+                    ) {
+                        Text(stringResource(R.string.automation_bssid_add))
+                    }
+                }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val ssid = normalizeObservedSsid(state.ssid)
+                val bssids = state.bssidInputs.filter { it.isNotBlank() }.map { normalizeBssid(it) }
+                error = when {
+                    ssid == null -> ssidError
+                    bssids.any { it == null } -> bssidError
+                    state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID && bssids.isEmpty() ->
+                        bssidRequired
+                    else -> null
+                }
+                if (error == null && ssid != null) {
+                    onSave(
+                        TrustedWifiProfile(
+                            id = state.profileId,
+                            name = state.name.ifBlank { ssid },
+                            ssid = ssid,
+                            bssids = bssids.filterNotNull().toSet(),
+                            matchMode = state.matchMode,
+                            enabled = state.enabled,
+                        ),
+                    )
+                }
+            }) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun MatchModeRow(
+    label: String,
+    summary: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun currentWifiEditor(ssid: String, bssid: String?): WifiEditorState = WifiEditorState(
+    profileId = generateTrustedProfileId(),
+    ssid = ssid,
+    name = ssid,
+    bssidInputs = listOf(bssid.orEmpty()),
+    matchMode = if (bssid.isNullOrBlank()) {
+        TrustedWifiMatchMode.SSID
+    } else {
+        TrustedWifiMatchMode.SSID_AND_BSSID
+    },
+    enabled = true,
+    creating = true,
+)
+
+private fun emptyEditor(): WifiEditorState = WifiEditorState(
+    profileId = generateTrustedProfileId(),
+    ssid = "",
+    name = "",
+    bssidInputs = emptyList(),
+    matchMode = TrustedWifiMatchMode.SSID,
+    enabled = true,
+    creating = true,
+)
+
+private fun profileEditor(profile: TrustedWifiProfile): WifiEditorState = WifiEditorState(
+    profileId = profile.id,
+    ssid = profile.ssid,
+    name = profile.name,
+    bssidInputs = profile.bssids.sorted().ifEmpty { listOf("") },
+    matchMode = profile.matchMode,
+    enabled = profile.enabled,
+    creating = false,
+)

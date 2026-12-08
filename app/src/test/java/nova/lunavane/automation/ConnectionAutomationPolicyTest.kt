@@ -1,0 +1,650 @@
+package nova.lunavane.automation
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConnectionAutomationPolicyTest {
+    private val wifiNetwork = "net-wifi"
+    private val cellNetwork = "net-cell"
+
+    private fun wifi(
+        ssid: String? = "Home",
+        bssid: String? = "aa:bb:cc:dd:ee:ff",
+        key: String = wifiNetwork,
+        usable: Boolean = true,
+    ) = PhysicalNetworkSnapshot(
+        available = setOf(PhysicalTransport.WIFI),
+        active = PhysicalTransport.WIFI,
+        usable = usable,
+        wifi = WifiIdentity(ssid, bssid),
+        activeKey = key,
+    )
+
+    private fun cellular(key: String = cellNetwork) = PhysicalNetworkSnapshot(
+        available = setOf(PhysicalTransport.CELLULAR),
+        active = PhysicalTransport.CELLULAR,
+        usable = true,
+        wifi = WifiIdentity.UNKNOWN,
+        activeKey = key,
+    )
+
+    private fun ethernet() = PhysicalNetworkSnapshot(
+        available = setOf(PhysicalTransport.ETHERNET),
+        active = PhysicalTransport.ETHERNET,
+        usable = true,
+        activeKey = "net-eth",
+    )
+
+    private fun offNetwork() = PhysicalNetworkSnapshot.EMPTY
+
+    private val trustedHome = TrustedWifiProfile(
+        id = "home-rule",
+        name = "Home",
+        ssid = "Home",
+        matchMode = TrustedWifiMatchMode.SSID,
+    )
+
+    private fun authored(
+        mobileData: Boolean = false,
+        trusted: Boolean = true,
+        profiles: List<TrustedWifiProfile> = listOf(trustedHome),
+        networks: Boolean = true,
+        timing: AutomationTiming = AutomationTiming(),
+    ): ConnectionAutomationPolicy {
+        val policy = ConnectionAutomationPolicy(timing)
+        policy.apply(
+            AutomationEvent.SettingsChanged(
+                ConnectionAutomationSettings(
+                    mobileDataAutoConnect = mobileData,
+                    trustedWifiEnabled = trusted,
+                ),
+            ),
+            0L,
+        )
+        policy.apply(AutomationEvent.TrustedProfilesChanged(profiles), 0L)
+        policy.apply(AutomationEvent.EnabledNetworksChanged(networks), 0L)
+        policy.apply(AutomationEvent.VpnAuthorizationChanged(true), 0L)
+        return policy
+    }
+
+    /** Runs a stability timer to completion when one was armed. */
+    private fun settle(policy: ConnectionAutomationPolicy, now: Long): AutomationOutcome {
+        val pending = policy.snapshot().pendingStability ?: return policy.snapshot().let {
+            AutomationOutcome(it, AutomationDecision.NONE)
+        }
+        return policy.apply(
+            AutomationEvent.StabilityElapsed(pending.token),
+            now + pending.delayMillis,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Defaults and manual precedence
+    // ------------------------------------------------------------------
+
+    @Test
+    fun defaultsMatchNothingAndNeverStartSessions() {
+        val policy = ConnectionAutomationPolicy()
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 0L)
+        val outcome = policy.apply(AutomationEvent.VpnAuthorizationChanged(true), 1_000L)
+        assertTrue(outcome.decision != AutomationDecision.CONNECT)
+        assertFalse(outcome.state.settings.anyEnabled)
+    }
+
+    @Test
+    fun manualDisconnectSuppressesEveryAutomationUntilNextBoot() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        settle(policy, 1_000L)
+        val running = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 3_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, running.decision)
+
+        val stopped = policy.apply(AutomationEvent.ManualDisconnect, 4_000L)
+        assertEquals(AutomationDecision.DISCONNECT, stopped.decision)
+        assertEquals(AutomationPause.UNTIL_NEXT_BOOT, stopped.state.pause)
+
+        // A network change must not immediately reconnect.
+        val afterChange = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 5_000L)
+        assertEquals(AutomationDecision.PAUSED_BY_USER, afterChange.decision)
+        val onNetwork = policy.apply(AutomationEvent.NetworkChanged(wifi(key = "net-other")), 6_000L)
+        assertEquals(AutomationDecision.PAUSED_BY_USER, onNetwork.decision)
+        assertFalse(onNetwork.state.requiresMonitor)
+
+        // Nor does the migrated trusted-Wi-Fi state fabricate a recovery intent.
+        assertNull(onNetwork.state.suspension)
+        assertFalse(onNetwork.state.recoveryPending)
+    }
+
+    @Test
+    fun bootClearsOnlyTheUntilNextBootPause() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_000L)
+        policy.apply(AutomationEvent.ManualDisconnect, 1_000L)
+        val booted = policy.apply(AutomationEvent.BootCompleted, 2_000L)
+        assertEquals(AutomationPause.NONE, booted.state.pause)
+
+        policy.apply(AutomationEvent.PauseAutomation(AutomationPause.EXPLICIT), 3_000L)
+        val afterBoot = policy.apply(AutomationEvent.BootCompleted, 4_000L)
+        assertEquals(AutomationPause.EXPLICIT, afterBoot.state.pause)
+    }
+
+    @Test
+    fun explicitPauseAndResumeAreHonoured() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val pausedBeforeStart = policy.apply(AutomationEvent.PauseAutomation(), 1_100L)
+        assertEquals(AutomationDecision.PAUSED_BY_USER, pausedBeforeStart.decision)
+        assertNull(pausedBeforeStart.state.pendingStability)
+
+        policy.apply(AutomationEvent.ResumeAutomation, 1_500L)
+        val settled = settle(policy, 1_500L)
+        assertEquals(AutomationDecision.CONNECT, settled.decision)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 2_000L)
+
+        // Pausing while running keeps the current session: pause only ignores rules.
+        val pausedRunning = policy.apply(AutomationEvent.PauseAutomation(), 3_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, pausedRunning.decision)
+        assertEquals(AutomationPhase.CONNECTED, pausedRunning.state.phase)
+        assertEquals(AutomationReason.USER_PAUSED, pausedRunning.state.reason)
+    }
+
+    // ------------------------------------------------------------------
+    // Mobile data auto-connect
+    // ------------------------------------------------------------------
+
+    @Test
+    fun mobileDataStartsOnlyWhenCellularIsTheActiveTransport() {
+        val policy = authored(mobileData = true, trusted = false)
+        // Wi-Fi present but not active: nothing starts.
+        val wifiOnly = policy.apply(AutomationEvent.NetworkChanged(wifi()), 1_000L)
+        assertEquals(AutomationDecision.NONE, wifiOnly.decision)
+
+        val onCell = policy.apply(AutomationEvent.NetworkChanged(cellular()), 2_000L)
+        assertEquals(AutomationDecision.NONE, onCell.decision)
+        assertNotNull(onCell.state.pendingStability)
+
+        val ready = settle(policy, 2_000L)
+        assertEquals(AutomationDecision.CONNECT, ready.decision)
+        assertEquals(AutomationReason.MOBILE_DATA_ACTIVE, ready.state.reason)
+    }
+
+    @Test
+    fun movingFromMobileDataToOrdinaryWifiKeepsTheSession() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        settle(policy, 1_000L)
+        val started = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 3_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, started.decision)
+
+        val moved = policy.apply(AutomationEvent.NetworkChanged(wifi()), 5_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, moved.decision)
+        assertFalse(moved.state.vpnRunning.not())
+    }
+
+    @Test
+    fun simultaneousWifiAndCellularDoesNotTriggerMobileConnect() {
+        val both = wifi().let { snapshot ->
+            snapshot.copy(available = setOf(PhysicalTransport.WIFI, PhysicalTransport.CELLULAR))
+        }
+        val policy = authored(mobileData = true, trusted = false)
+        val outcome = policy.apply(AutomationEvent.NetworkChanged(both), 1_000L)
+        assertNull(outcome.state.pendingStability)
+        assertEquals(AutomationDecision.NONE, outcome.decision)
+    }
+
+    @Test
+    fun cellularLosingTheActiveRoleNeverConnects() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val lost = policy.apply(AutomationEvent.NetworkChanged(offNetwork()), 2_000L)
+        assertEquals(AutomationDecision.WAIT_FOR_NETWORK, lost.decision)
+        assertEquals(AutomationPhase.WAITING_FOR_NETWORK, lost.state.phase)
+        val arrived = policy.apply(AutomationEvent.NetworkChanged(wifi()), 3_000L)
+        // Wi-Fi is active, so mobile-data auto-connect must not act.
+        assertEquals(AutomationDecision.NONE, arrived.decision)
+    }
+
+    // ------------------------------------------------------------------
+    // Trusted Wi-Fi
+    // ------------------------------------------------------------------
+
+    @Test
+    fun enteringTrustedWifiSuspendsOnlyAfterAStabilityWindow() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 2_000L)
+
+        val matched = policy.apply(AutomationEvent.NetworkChanged(wifi()), 3_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, matched.decision)
+        assertTrue(matched.state.matched != null)
+        assertNotNull(matched.state.pendingStability)
+        val token = matched.state.pendingStability!!.token
+
+        // Roaming to another access point with the same SSID must not flap or
+        // restart the window.
+        val roam = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(bssid = "11:22:33:44:55:66", key = wifiNetwork)),
+            4_000L,
+        )
+        assertEquals(AutomationDecision.KEEP_CONNECTED, roam.decision)
+        assertEquals(token, roam.state.pendingStability?.token)
+    }
+
+    @Test
+    fun theStabilityWindowOnlyCountsForTheMatchedEnvironment() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(wifi(key = "net-home")), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        val pending = policy.snapshot().pendingStability
+        assertNotNull(pending)
+
+        // A different network arrives before the window elapses: nothing suspends.
+        val other = policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = "Office", key = "net-off")), 2_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, other.decision)
+
+        // A late timer for the old environment is ignored.
+        val stale = policy.apply(AutomationEvent.StabilityElapsed(pending!!.token), 2_500L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, stale.decision)
+    }
+
+    @Test
+    fun suspensionStopsTheSessionAndLeavingReconnects() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        val matched = policy.apply(AutomationEvent.NetworkChanged(wifi()), 2_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, matched.decision)
+        val pending = matched.state.pendingStability ?: error("expected suspend window")
+        val suspend = policy.apply(
+            AutomationEvent.StabilityElapsed(pending.token),
+            2_000L + pending.delayMillis,
+        )
+        assertEquals(AutomationDecision.DISCONNECT, suspend.decision)
+        assertEquals(AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI, suspend.state.phase)
+        assertTrue(suspend.state.recoveryPending)
+
+        val stopped = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 4_000L)
+        assertEquals(AutomationDecision.SUSPENDED_BY_TRUSTED_WIFI, stopped.decision)
+        assertTrue(stopped.state.recoveryPending)
+
+        // Leaving arms the cooldown/recovery windows; drain them until the start.
+        var outcome = policy.apply(AutomationEvent.NetworkChanged(ethernet()), 6_000L)
+        var now = 6_000L
+        repeat(4) {
+            if (outcome.decision != AutomationDecision.CONNECT) {
+                val window = policy.snapshot().pendingStability ?: return@repeat
+                now += window.delayMillis
+                outcome = policy.apply(AutomationEvent.StabilityElapsed(window.token), now)
+            }
+        }
+        assertEquals(AutomationDecision.CONNECT, outcome.decision)
+        assertEquals(AutomationReason.RECOVERY_INTENT, outcome.state.reason)
+        assertFalse(outcome.state.recoveryPending)
+    }
+
+    @Test
+    fun movingBetweenTrustedNetworksKeepsTheSessionStopped() {
+        val office = TrustedWifiProfile(
+            id = "office-rule",
+            name = "Office",
+            ssid = "Office",
+            matchMode = TrustedWifiMatchMode.SSID,
+        )
+        val policy = authored(trusted = true, profiles = listOf(trustedHome, office))
+        policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = "Home", key = "net-home")), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        settle(policy, 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(false), 4_000L)
+
+        val moved = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(ssid = "Office", bssid = null, key = "net-office")),
+            6_000L,
+        )
+        assertEquals(AutomationDecision.SUSPENDED_BY_TRUSTED_WIFI, moved.decision)
+        assertTrue(moved.state.recoveryPending)
+    }
+
+    @Test
+    fun trustedUnavailableKeepsTheRecoveryIntentWithoutChurn() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.SettingsChanged(
+            ConnectionAutomationSettings(mobileDataAutoConnect = false, trustedWifiEnabled = true),
+        ), 0L)
+        policy.apply(AutomationEvent.RestoreTransient(
+            pause = AutomationPause.NONE,
+            suspension = TrustedWifiSuspension("home-rule", recoveryIntent = true, sinceMillis = 1_000L),
+            manualOverride = null,
+        ), 1_000L)
+        // No Wi-Fi identity readable at all (no permission): the suspension stays.
+        val blocked = policy.apply(
+            AutomationEvent.NetworkChanged(
+                PhysicalNetworkSnapshot(
+                    available = setOf(PhysicalTransport.WIFI),
+                    active = PhysicalTransport.WIFI,
+                    usable = true,
+                    wifi = WifiIdentity.UNKNOWN,
+                    activeKey = "net-unknown",
+                    identityKnown = false,
+                ),
+            ),
+            2_000L,
+        )
+        assertEquals(AutomationDecision.NONE, blocked.decision)
+        assertTrue(blocked.state.recoveryPending)
+    }
+
+    @Test
+    fun sameSsidWithoutExactBssidDoesNotMatchAnExactRule() {
+        val exact = TrustedWifiProfile(
+            id = "exact-rule",
+            name = "Home exact",
+            ssid = "Home",
+            bssids = setOf("aa:bb:cc:dd:ee:ff"),
+            matchMode = TrustedWifiMatchMode.SSID_AND_BSSID,
+        )
+        val policy = authored(trusted = true, profiles = listOf(exact))
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        val other = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(bssid = "11:22:33:44:55:66")),
+            2_000L,
+        )
+        assertNull(other.state.matched)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, other.decision)
+    }
+
+    @Test
+    fun maskedOrMissingIdentityIsNeverTrusted() {
+        val exact = TrustedWifiProfile(
+            id = "exact-rule",
+            name = "Home exact",
+            ssid = "Home",
+            bssids = setOf("aa:bb:cc:dd:ee:ff"),
+            matchMode = TrustedWifiMatchMode.SSID_AND_BSSID,
+        )
+        val policy = authored(trusted = true, profiles = listOf(exact))
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+
+        // A masked BSSID read from the platform never matches an exact rule.
+        val masked = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(bssid = "02:00:00:00:00:00")),
+            2_000L,
+        )
+        assertNull(masked.state.matched)
+        val missing = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(ssid = null, bssid = null, key = "net-x")),
+            3_000L,
+        )
+        assertNull(missing.state.matched)
+        // The real access point still matches.
+        val real = policy.apply(
+            AutomationEvent.NetworkChanged(wifi(bssid = "aa:bb:cc:dd:ee:ff", key = "net-y")),
+            4_000L,
+        )
+        assertNotNull(real.state.matched)
+    }
+
+    @Test
+    fun manualConnectOnTrustedWifiCreatesATemporaryOverride() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(wifi()), 1_000L)
+        val forced = policy.apply(AutomationEvent.ManualConnect, 2_000L)
+        assertNotNull(forced.state.manualOverride)
+        assertEquals(AutomationDecision.NONE, forced.decision)
+        val pending = policy.snapshot().pendingStability ?: error("expected connect window")
+        val started = policy.apply(
+            AutomationEvent.StabilityElapsed(pending.token),
+            2_000L + pending.delayMillis,
+        )
+        assertEquals(AutomationDecision.CONNECT, started.decision)
+        assertEquals(AutomationReason.MANUAL_CONNECT, started.state.reason)
+
+        val running = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 4_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, running.decision)
+        assertEquals(AutomationReason.TRUSTED_WIFI_OVERRIDE, running.state.reason)
+        // The session must not be suspended for the same trusted network.
+        val stay = policy.apply(AutomationEvent.NetworkChanged(wifi(key = wifiNetwork)), 6_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, stay.decision)
+    }
+
+    @Test
+    fun theOverrideEndsWhenTheNetworkChanges() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(wifi()), 1_000L)
+        policy.apply(AutomationEvent.ManualConnect, 2_000L)
+        val pending = policy.snapshot().pendingStability ?: error("expected connect window")
+        policy.apply(AutomationEvent.StabilityElapsed(pending.token), 2_000L + pending.delayMillis)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 4_000L)
+
+        val other = policy.apply(AutomationEvent.NetworkChanged(ethernet()), 5_000L)
+        assertNull(other.state.manualOverride)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, other.decision)
+    }
+
+    // ------------------------------------------------------------------
+    // Boot, authorization, enabled set
+    // ------------------------------------------------------------------
+
+    @Test
+    fun bootConnectWaitsForAuthorization() {
+        val policy = ConnectionAutomationPolicy()
+        policy.apply(AutomationEvent.SettingsChanged(ConnectionAutomationSettings()), 0L)
+        policy.apply(AutomationEvent.BootConnectRequested, 1_000L)
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 2_000L)
+        val denied = policy.apply(AutomationEvent.VpnAuthorizationChanged(false), 3_000L)
+        assertEquals(AutomationDecision.WAIT_FOR_PERMISSION, denied.decision)
+        assertEquals(AutomationPhase.WAITING_FOR_PERMISSION, denied.state.phase)
+
+        val granted = policy.apply(AutomationEvent.VpnAuthorizationChanged(true), 4_000L)
+        assertEquals(AutomationDecision.NONE, granted.decision)
+        assertNotNull(granted.state.pendingStability)
+        val ready = settle(policy, 4_000L)
+        assertEquals(AutomationDecision.CONNECT, ready.decision)
+        assertEquals(AutomationReason.BOOT_INTENT, ready.state.reason)
+    }
+
+    @Test
+    fun bootOnTrustedWifiHoldsTheStartAndConnectsAfterLeaving() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.BootConnectRequested, 1_000L)
+        val trusted = policy.apply(AutomationEvent.NetworkChanged(wifi()), 2_000L)
+        assertEquals(AutomationDecision.SUSPENDED_BY_TRUSTED_WIFI, trusted.decision)
+        assertEquals(AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI, trusted.state.phase)
+        assertFalse(trusted.state.vpnRunning)
+
+        val left = policy.apply(AutomationEvent.NetworkChanged(ethernet()), 3_000L)
+        assertNotNull(left.state.pendingStability)
+
+        // Drain the stability/cooldown windows until the recovery start is issued.
+        var outcome = left
+        var now = 3_000L
+        repeat(4) {
+            if (outcome.decision != AutomationDecision.CONNECT) {
+                val pending = policy.snapshot().pendingStability ?: return@repeat
+                now += pending.delayMillis
+                outcome = policy.apply(AutomationEvent.StabilityElapsed(pending.token), now)
+            }
+        }
+        assertEquals(AutomationDecision.CONNECT, outcome.decision)
+        assertEquals(AutomationReason.RECOVERY_INTENT, outcome.state.reason)
+    }
+
+    @Test
+    fun anEmptyEnabledSetNeverStartsASession() {
+        val policy = authored(mobileData = true, trusted = false, networks = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        settle(policy, 1_000L)
+        val outcome = policy.apply(AutomationEvent.EnabledNetworksChanged(false), 3_000L)
+        assertEquals(AutomationDecision.NONE, outcome.decision)
+        assertEquals(AutomationReason.NO_ENABLED_NETWORKS, outcome.state.reason)
+        assertFalse(outcome.state.bootIntent)
+    }
+
+    // ------------------------------------------------------------------
+    // Concurrency / debounce
+    // ------------------------------------------------------------------
+
+    @Test
+    fun duplicateAndOutOfOrderCallbacksDoNotFlap() {
+        val policy = authored(mobileData = true, trusted = false)
+        val first = policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val duplicate = policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_010L)
+        assertEquals(AutomationDecision.NONE, duplicate.decision)
+        assertEquals(first.state.pendingStability?.token, duplicate.state.pendingStability?.token)
+
+        // A late "nothing active" snapshot for an older network must be superseded by
+        // the next real snapshot, not produce a start.
+        policy.apply(AutomationEvent.NetworkChanged(offNetwork()), 1_100L)
+        val again = policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_200L)
+        assertNotNull(again.state.pendingStability)
+    }
+
+    @Test
+    fun fastFlappingBetweenNetworksRestartsOnlyTheLatestWindow() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        policy.apply(AutomationEvent.NetworkChanged(wifi(key = "net-a")), 2_000L)
+        val tokenA = policy.snapshot().pendingStability?.token
+        // Back on an ordinary network: the trusted window is dropped, not confirmed.
+        val back = policy.apply(AutomationEvent.NetworkChanged(ethernet()), 2_100L)
+        assertNull(back.state.pendingStability)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, back.decision)
+        val again = policy.apply(AutomationEvent.NetworkChanged(wifi(key = "net-b")), 2_200L)
+        val tokenB = again.state.pendingStability?.token
+        assertNotNull(tokenB)
+        assertTrue(tokenA != tokenB)
+
+        // A late timer from the discarded window must never suspend.
+        val stale = policy.apply(AutomationEvent.StabilityElapsed(tokenA!!), 2_300L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, stale.decision)
+        assertEquals(AutomationPhase.CONNECTED, stale.state.phase)
+        assertNull(stale.state.suspension)
+    }
+
+    @Test
+    fun commandsInFlightAreNeverDuplicated() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val window = policy.snapshot().pendingStability ?: error("expected connect window")
+        val start = policy.apply(AutomationEvent.StabilityElapsed(window.token), 2_000L)
+        assertEquals(AutomationDecision.CONNECT, start.decision)
+        assertEquals(VpnTransition.STARTING, start.state.transition)
+
+        val retrigger = policy.apply(AutomationEvent.NetworkChanged(cellular()), 2_200L)
+        assertEquals(AutomationDecision.NONE, retrigger.decision)
+        assertEquals(VpnTransition.STARTING, retrigger.state.transition)
+
+        val failed = policy.apply(AutomationEvent.CommandFailed(VpnTransition.STARTING), 2_500L)
+        assertEquals(AutomationDecision.NONE, failed.decision)
+        assertEquals(AutomationReason.START_BACKOFF, failed.state.reason)
+        // The same environment must not retry in a loop.
+        val retry = policy.apply(AutomationEvent.NetworkChanged(cellular()), 3_000L)
+        assertEquals(AutomationDecision.NONE, retry.decision)
+        assertNull(retry.state.pendingStability)
+        // A different network clears the backoff and arms a fresh window.
+        val other = policy.apply(AutomationEvent.NetworkChanged(cellular(key = "net-cell-2")), 4_000L)
+        assertNotNull(other.state.pendingStability)
+    }
+
+    @Test
+    fun aStartCooldownAppliesAfterASuspension() {
+        val policy = authored(trusted = true)
+        policy.apply(AutomationEvent.NetworkChanged(ethernet()), 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        val matched = policy.apply(AutomationEvent.NetworkChanged(wifi()), 2_000L)
+        val pending = matched.state.pendingStability ?: error("expected suspend window")
+        val suspendedAt = 2_000L + pending.delayMillis
+        policy.apply(AutomationEvent.StabilityElapsed(pending.token), suspendedAt)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(false), 4_000L)
+
+        // Leaving immediately after a stop must respect the cooldown window.
+        val left = policy.apply(AutomationEvent.NetworkChanged(ethernet()), 4_100L)
+        assertEquals(AutomationDecision.WAIT_FOR_NETWORK, left.decision)
+        val window = left.state.pendingStability ?: error("expected cooldown window")
+        // The window never ends before the cooldown itself.
+        assertTrue(window.delayMillis > 0)
+        val later = policy.apply(AutomationEvent.StabilityElapsed(window.token), suspendedAt + 4_000L)
+        // Once both the cooldown and the environment stability have elapsed the
+        // recovery start is issued.
+        if (later.decision != AutomationDecision.CONNECT) {
+            val second = later.state.pendingStability ?: error("expected connect window")
+            val started = policy.apply(
+                AutomationEvent.StabilityElapsed(second.token),
+                suspendedAt + 4_000L + second.delayMillis,
+            )
+            assertEquals(AutomationDecision.CONNECT, started.decision)
+        }
+    }
+
+    @Test
+    fun aTransitionWithoutARuntimeChangeIsResolvedAsFailed() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val first = policy.snapshot().pendingStability ?: error("expected connect window")
+        val started = policy.apply(AutomationEvent.StabilityElapsed(first.token), 2_000L)
+        assertEquals(AutomationDecision.CONNECT, started.decision)
+        val timeout = policy.apply(
+            AutomationEvent.TransitionTimedOut(VpnTransition.STARTING),
+            3_000L,
+        )
+        assertEquals(VpnTransition.IDLE, timeout.state.transition)
+        assertEquals(AutomationReason.START_BACKOFF, timeout.state.reason)
+        // A lost command counts as a failed start for this exact environment.
+        assertEquals(timeout.state.physical.environmentKey, timeout.state.failedStartKey)
+    }
+
+    @Test
+    fun staleSuspensionIsNotRecreatedAfterRestartAndBoot() {
+        val policy = authored(trusted = true, mobileData = true)
+        policy.apply(AutomationEvent.RestoreTransient(
+            pause = AutomationPause.NONE,
+            suspension = TrustedWifiSuspension("home-rule", recoveryIntent = true, sinceMillis = 1_000L),
+            manualOverride = null,
+        ), 0L)
+        val cell = policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        assertTrue(cell.state.recoveryPending)
+        // The recovery intent wins over mobile data once the windows elapse: it is
+        // the user's outstanding expectation from the discarded session.
+        var outcome = cell
+        var now = 1_000L
+        repeat(4) {
+            if (outcome.decision != AutomationDecision.CONNECT) {
+                val pending = policy.snapshot().pendingStability ?: return@repeat
+                now += pending.delayMillis
+                outcome = policy.apply(AutomationEvent.StabilityElapsed(pending.token), now)
+            }
+        }
+        assertEquals(AutomationDecision.CONNECT, outcome.decision)
+        assertEquals(AutomationReason.RECOVERY_INTENT, outcome.state.reason)
+        assertFalse(outcome.state.recoveryPending)
+    }
+
+    @Test
+    fun dualSimUnderlaySwitchKeepsTheDecisionStable() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular(key = "sim-1")), 1_000L)
+        settle(policy, 1_000L)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 3_000L)
+        // SIM switching: a different cellular handle, same transport.
+        val switched = policy.apply(AutomationEvent.NetworkChanged(cellular(key = "sim-2")), 6_000L)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, switched.decision)
+        assertEquals(AutomationPhase.CONNECTED, switched.state.phase)
+    }
+
+    @Test
+    fun vpnDataNetworkIsNeverTreatedAsPhysical() {
+        // The monitor filters VPN transports before the policy sees them; this test
+        // pins the contract that a snapshot with no active physical network cannot
+        // start a session even with every automation feature on.
+        val policy = authored(mobileData = true, trusted = true)
+        val outcome = policy.apply(AutomationEvent.NetworkChanged(offNetwork()), 1_000L)
+        assertTrue(outcome.decision != AutomationDecision.CONNECT)
+        assertEquals(AutomationDecision.WAIT_FOR_NETWORK, outcome.decision)
+    }
+}

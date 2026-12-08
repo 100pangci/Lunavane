@@ -10,6 +10,8 @@ import android.net.VpnService
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import nova.lunavane.automation.ConnectionAutomationRuntime
+import nova.lunavane.automation.ConnectionAutomationStore
 import nova.lunavane.vpn.ZeroTierVpnService
 
 internal class BootCompletedReceiver : BroadcastReceiver() {
@@ -38,6 +40,13 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
         if (decision == BootStartupDecision.IGNORE || decision == BootStartupDecision.ALREADY_HANDLED) return
         if (!BootStartupStore.claimBoot(context, bootId)) return
 
+        // Boot handling is part of the unified connection policy: the automation
+        // controller owns the single network listener and decides whether the VPN is
+        // started now, held while a trusted network is active, or left alone.
+        val autoConnectRequested = settings.autoConnectOnBoot &&
+            BootStartupStore.suppressedBootId(context) != bootId
+        ConnectionAutomationRuntime.ensureStarted(context).onBoot(autoConnectRequested)
+
         when (decision) {
             BootStartupDecision.IGNORE,
             BootStartupDecision.ALREADY_HANDLED -> Unit
@@ -48,13 +57,20 @@ internal class BootCompletedReceiver : BroadcastReceiver() {
                 postNotice(context, BootStartupNotice.AUTHORIZATION_REQUIRED)
             BootStartupDecision.CONNECT -> {
                 BootStartupStore.saveNotice(context, null)
-                val serviceIntent = Intent(context, ZeroTierVpnService::class.java)
-                    .setAction(ZeroTierVpnService.ACTION_CONNECT)
-                    .putExtra(ZeroTierVpnService.EXTRA_BOOT_AUTOCONNECT, true)
-                runCatching {
-                    ContextCompat.startForegroundService(context, serviceIntent)
-                }.onFailure {
-                    postNotice(context, BootStartupNotice.START_FAILED)
+                // With connection automation enabled the controller already received
+                // the boot intent above and decides through one policy, including a
+                // trusted Wi-Fi hold. With both automation features off, the existing
+                // boot path is kept.
+                val automation = ConnectionAutomationStore.read(context)
+                if (!automation.settings.anyEnabled) {
+                    val serviceIntent = Intent(context, ZeroTierVpnService::class.java)
+                        .setAction(ZeroTierVpnService.ACTION_CONNECT)
+                        .putExtra(ZeroTierVpnService.EXTRA_BOOT_AUTOCONNECT, true)
+                    runCatching {
+                        ContextCompat.startForegroundService(context, serviceIntent)
+                    }.onFailure {
+                        postNotice(context, BootStartupNotice.START_FAILED)
+                    }
                 }
             }
         }

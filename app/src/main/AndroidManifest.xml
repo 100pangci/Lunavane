@@ -5,6 +5,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Trusted Wi-Fi reads the connected SSID/BSSID only while the user enables the
+         feature. Android 13+ uses NEARBY_WIFI_DEVICES with neverForLocation; older
+         releases require fine location for the same fields. The app never scans for
+         networks and never derives location from Wi-Fi. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
+    <!-- Android requires coarse to be requested alongside fine on API 26-32. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 应用选择器需要枚举系统与无启动器应用，仅用于本机 VPN 分流。 -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -34,6 +50,24 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <service
+            android:name=".automation.ConnectionAutomationService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Watches physical networks for user-configured mobile-data and trusted-Wi-Fi connection rules while no VPN session runs" />
+        </service>
+        <service
+            android:name=".automation.ConnectionAutomationTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notification"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service
             android:name=".vpn.ZeroTierVpnService"
             android:exported="false"

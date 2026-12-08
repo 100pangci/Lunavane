@@ -1,6 +1,6 @@
 # 多网络真机与模拟器测试清单
 
-本文保留 v0.10.0 多网络的历史验收记录，并扩展为 Planet/Moon 文件管理、开机启动和 v0.12.0 高级流量策略的设备验收清单。新增用例需在真机/模拟器上执行；JVM 测试、Lint 与构建不代表 Android 文件选择器、系统启动广播、应用包过滤、VPN 路由排除、DNS 或底层网络恢复已通过。
+本文保留 v0.10.0 多网络的历史验收记录，并扩展为 Planet/Moon 文件管理、开机启动、v0.12.0 高级流量策略和 v0.13.0 连接自动化的设备验收清单。新增用例需在真机/模拟器上执行；JVM 测试、Lint 与构建不代表 Android 文件选择器、系统启动广播、应用包过滤、VPN 路由排除、DNS 或底层网络恢复已通过。
 
 ## 验证记录
 
@@ -18,6 +18,10 @@
 | v0.12.0 Android Lint | 通过 | 0 错误，54 条警告；`app/build/reports/lint-results-debug.html` |
 | v0.12.0 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
 | v0.12.0 真机 / 模拟器 | 未执行 | `adb devices -l` 未列出设备；路由、应用过滤和 DNS 行为仍待设备验收 |
+| v0.13.0 JVM 单元测试 | 通过 | 26 个测试类、232 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
+| v0.13.0 Android Lint | 通过 | 0 错误，69 条警告；`app/build/reports/lint-results-debug.html` |
+| v0.13.0 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| v0.13.0 真机 / 模拟器 | 未执行 | `adb devices -l` 未列出设备；连接自动化、权限与厂商后台限制仍待设备验收 |
 
 项目文档指定的构建基线为 JDK 17 和 Android SDK Platform 36、NDK `28.0.13004108`、CMake `3.22.1`；本次本地 Gradle 验证由 JDK 21 运行。JVM 覆盖迁移、路由与冲突、ARP/NDP 隔离、成员差量与恢复重放、UI 状态、会话门控、TUN 规格比较、包预算及基础设施/启动策略；不替代下面的设备用例。
 
@@ -172,6 +176,15 @@
 5. 通过系统文件选择器导入有效文件，查看网络、路由和流量策略冲突预览；分别验证合并、优先导入冲突和覆盖，以及选择保留本机流量策略/外观。
 6. 导入错误版本、必需结构缺失、非法 ID、超限文件和损坏 JSON，确认导入拒绝且本机设置不变。重启应用后检查成功导入的网络、策略、外观和 Moon 元数据持久化。
 7. 确认配置中的 Moon ID/来源元数据不会代替 World 文件导入；实际 Moon World 仍需通过独立 World 文件选择器导入。
+
+### 18. 连接自动化回归
+
+移动数据自动连接、可信 Wi-Fi 暂停/恢复、手动优先级、开机与后台生命周期的完整步骤见[智能连接设备验收清单](smart-connectivity-device-testing.md)。在本清单回归时至少确认：
+
+1. 自动化命令只从首页、网络页、通知、磁贴和开机接收器进入同一控制器，不出现两个状态源。
+2. 启停自动化前后，单 Core、统一 TUN、多网络成员和底网完整恢复行为与 v0.12.0 一致。
+3. 自动化全关且 VPN 停止时前台服务、监听器和通知都已释放。
+4. 应用过滤、自定义路由、DNS/MTU 与配置导入导出不受自动化状态影响。
 
 ## 记录模板
 

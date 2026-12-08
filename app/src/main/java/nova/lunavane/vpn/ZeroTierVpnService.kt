@@ -39,6 +39,7 @@ import nova.lunavane.R
 import nova.lunavane.TunnelState
 import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
+import nova.lunavane.automation.ConnectionAutomationRuntime
 import nova.lunavane.core.NativeCallbacks
 import nova.lunavane.core.NativeCore
 import java.io.IOException
@@ -78,10 +79,14 @@ class ZeroTierVpnService : VpnService() {
         const val EXTRA_SYNC_REQUEST_ID = "network_sync_request_id"
         const val EXTRA_STOP_REQUEST_ID = "stop_request_id"
         const val EXTRA_BOOT_AUTOCONNECT = "boot_autoconnect"
+        const val EXTRA_AUTOMATION_CONNECT = "automation_connect"
+        const val EXTRA_AUTOMATION_DISCONNECT = "automation_disconnect"
+        const val EXTRA_SUSPEND_PROFILE_ID = "suspend_profile_id"
         const val EXTRA_MOON_WORLD_ID = "moon_world_id"
         const val EXTRA_MOON_SEED = "moon_seed"
         private const val CHANNEL_ID = "zerotier_tunnel"
         private const val NOTIFICATION_ID = 7
+        private const val DISCONNECT_REQUEST_CODE = 71
         private const val PORT = 9993
         private const val MAX_DATAGRAM = 65507
         private const val TUN_UPDATE_WINDOW_MILLIS = 80L
@@ -193,9 +198,21 @@ class ZeroTierVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_DISCONNECT -> stopTunnel(
-                stopRequestId = intent.getLongExtra(EXTRA_STOP_REQUEST_ID, 0L),
-            )
+            ACTION_DISCONNECT -> {
+                val automationDisconnect = intent.getBooleanExtra(EXTRA_AUTOMATION_DISCONNECT, false)
+                val suspendProfile = intent.getStringExtra(EXTRA_SUSPEND_PROFILE_ID).orEmpty()
+                if (automationDisconnect) {
+                    TunnelState.update {
+                        it.copy(
+                            automationStoppedSession = true,
+                            automationSuspendedProfile = suspendProfile,
+                        )
+                    }
+                }
+                stopTunnel(
+                    stopRequestId = intent.getLongExtra(EXTRA_STOP_REQUEST_ID, 0L),
+                )
+            }
             ACTION_ORBIT -> requestOrbit(
                 intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(),
                 intent.getStringExtra(EXTRA_MOON_SEED).orEmpty(),
@@ -228,6 +245,8 @@ class ZeroTierVpnService : VpnService() {
         if (TunnelState.state.value.tunnelActive && !stopping.get()) {
             syncNetworks(intent, startId)
             TunnelState.update { it.copy(connectRequestId = maxOf(it.connectRequestId, requestId)) }
+            ConnectionAutomationRuntime.notifyVpnAuthorization(this, true)
+            ConnectionAutomationRuntime.notifyVpnRunning(this, true)
             return
         }
         if (desired.isEmpty()) {
@@ -236,6 +255,11 @@ class ZeroTierVpnService : VpnService() {
             return
         }
         startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
+        if (!intent.getBooleanExtra(EXTRA_AUTOMATION_CONNECT, false)) {
+            TunnelState.update {
+                it.copy(automationStoppedSession = false, automationSuspendedProfile = "")
+            }
+        }
         synchronized(lifecycleLock) {
             sessionGeneration.incrementAndGet()
             targets = NetworkTargets(
@@ -253,6 +277,8 @@ class ZeroTierVpnService : VpnService() {
                 )
             }
         }
+        ConnectionAutomationRuntime.notifyVpnAuthorization(this, true)
+        ConnectionAutomationRuntime.notifyVpnRunning(this, true)
         startTunnel()
     }
 
@@ -2750,12 +2776,22 @@ class ZeroTierVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val disconnectIntent = Intent(this, ZeroTierVpnService::class.java)
+            .setAction(ACTION_DISCONNECT)
+            .putExtra(EXTRA_STOP_REQUEST_ID, 0L)
+        val disconnect = PendingIntent.getService(
+            this,
+            DISCONNECT_REQUEST_CODE,
+            disconnectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(launch)
             .setOngoing(!stopping.get())
+            .addAction(0, getString(R.string.action_disconnect), disconnect)
             .build()
     }
 
@@ -2871,6 +2907,7 @@ class ZeroTierVpnService : VpnService() {
     }
 
     private fun completeStop(stoppedGeneration: Long, stopRequestId: Long) {
+        ConnectionAutomationRuntime.notifyVpnRunning(this, false)
         TunnelState.update { current ->
             val completed = maxOf(current.sessionStopCompletedGeneration, stoppedGeneration)
             current.copy(
@@ -2885,6 +2922,7 @@ class ZeroTierVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectionAutomationRuntime.notifyVpnAuthorization(this, false)
         stopTunnel()
         super.onRevoke()
     }
