@@ -39,6 +39,8 @@ import nova.lunavane.R
 import nova.lunavane.TunnelState
 import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
+import nova.lunavane.automation.ConnectionAutomationRuntime
+import nova.lunavane.automation.PhysicalTransport
 import nova.lunavane.core.NativeCallbacks
 import nova.lunavane.core.NativeCore
 import java.io.IOException
@@ -78,10 +80,14 @@ class ZeroTierVpnService : VpnService() {
         const val EXTRA_SYNC_REQUEST_ID = "network_sync_request_id"
         const val EXTRA_STOP_REQUEST_ID = "stop_request_id"
         const val EXTRA_BOOT_AUTOCONNECT = "boot_autoconnect"
+        const val EXTRA_AUTOMATION_CONNECT = "automation_connect"
+        const val EXTRA_AUTOMATION_DISCONNECT = "automation_disconnect"
+        const val EXTRA_SUSPEND_PROFILE_ID = "suspend_profile_id"
         const val EXTRA_MOON_WORLD_ID = "moon_world_id"
         const val EXTRA_MOON_SEED = "moon_seed"
         private const val CHANNEL_ID = "zerotier_tunnel"
         private const val NOTIFICATION_ID = 7
+        private const val DISCONNECT_REQUEST_CODE = 71
         private const val PORT = 9993
         private const val MAX_DATAGRAM = 65507
         private const val TUN_UPDATE_WINDOW_MILLIS = 80L
@@ -193,9 +199,21 @@ class ZeroTierVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_DISCONNECT -> stopTunnel(
-                stopRequestId = intent.getLongExtra(EXTRA_STOP_REQUEST_ID, 0L),
-            )
+            ACTION_DISCONNECT -> {
+                val automationDisconnect = intent.getBooleanExtra(EXTRA_AUTOMATION_DISCONNECT, false)
+                val suspendProfile = intent.getStringExtra(EXTRA_SUSPEND_PROFILE_ID).orEmpty()
+                if (automationDisconnect) {
+                    TunnelState.update {
+                        it.copy(
+                            automationStoppedSession = true,
+                            automationSuspendedProfile = suspendProfile,
+                        )
+                    }
+                }
+                stopTunnel(
+                    stopRequestId = intent.getLongExtra(EXTRA_STOP_REQUEST_ID, 0L),
+                )
+            }
             ACTION_ORBIT -> requestOrbit(
                 intent.getStringExtra(EXTRA_MOON_WORLD_ID).orEmpty(),
                 intent.getStringExtra(EXTRA_MOON_SEED).orEmpty(),
@@ -228,6 +246,8 @@ class ZeroTierVpnService : VpnService() {
         if (TunnelState.state.value.tunnelActive && !stopping.get()) {
             syncNetworks(intent, startId)
             TunnelState.update { it.copy(connectRequestId = maxOf(it.connectRequestId, requestId)) }
+            ConnectionAutomationRuntime.notifyVpnAuthorization(this, true)
+            ConnectionAutomationRuntime.notifyVpnRunning(this, true)
             return
         }
         if (desired.isEmpty()) {
@@ -236,6 +256,11 @@ class ZeroTierVpnService : VpnService() {
             return
         }
         startForeground(NOTIFICATION_ID, notification(getString(R.string.notification_starting)))
+        if (!intent.getBooleanExtra(EXTRA_AUTOMATION_CONNECT, false)) {
+            TunnelState.update {
+                it.copy(automationStoppedSession = false, automationSuspendedProfile = "")
+            }
+        }
         synchronized(lifecycleLock) {
             sessionGeneration.incrementAndGet()
             targets = NetworkTargets(
@@ -253,6 +278,8 @@ class ZeroTierVpnService : VpnService() {
                 )
             }
         }
+        ConnectionAutomationRuntime.notifyVpnAuthorization(this, true)
+        ConnectionAutomationRuntime.notifyVpnRunning(this, true)
         startTunnel()
     }
 
@@ -428,7 +455,7 @@ class ZeroTierVpnService : VpnService() {
         val session = sessionGeneration.get()
         synchronized(this) {
             if (!isCurrentSession(session)) return
-            stopTunnel(keepForeground = true, expectedSession = session)
+            stopTunnel(keepForeground = true, expectedSession = session, internalRestart = true)
             runCatching { setUnderlyingNetworks(emptyArray()) }
             synchronized(lifecycleLock) { stopping.set(false) }
             publish("Reconnecting", "Restarting ZeroTier with the selected infrastructure") {
@@ -916,8 +943,26 @@ class ZeroTierVpnService : VpnService() {
         val transport = synchronized(networkCandidateLock) {
             networkCandidates[network]?.descriptor?.transport
         }
-        updateStateForCore(session, handle) { it.copy(underlayTransport = transport) }
+        val applied = updateStateForCore(session, handle) { it.copy(underlayTransport = transport) }
+        if (!applied) return
+        // Tell the connection automation which physical underlay actually carries the
+        // tunnel. It cannot use Android's default network for this: with Lunavane in a
+        // VPN allowlist the default network is the VPN itself. Gated on the session so
+        // a callback from a retired generation cannot overwrite the new binding.
+        ConnectionAutomationRuntime.notifyUnderlayBinding(
+            network,
+            physicalTransportOf(transport),
+        )
     }
+
+    private fun physicalTransportOf(transport: UnderlayTransport?): PhysicalTransport? =
+        when (transport) {
+            UnderlayTransport.WIFI -> PhysicalTransport.WIFI
+            UnderlayTransport.CELLULAR -> PhysicalTransport.CELLULAR
+            UnderlayTransport.ETHERNET -> PhysicalTransport.ETHERNET
+            UnderlayTransport.OTHER -> PhysicalTransport.OTHER
+            UnderlayTransport.VPN, null -> null
+        }
 
     private fun udpSocketCoversNetworkLocked(network: Network): Boolean {
         val socket = udp
@@ -1535,7 +1580,7 @@ class ZeroTierVpnService : VpnService() {
                         }
                     }
                     cancelPendingNetworkSwitchReconnect()
-                    stopTunnel(keepForeground = true, expectedSession = session)
+                    stopTunnel(keepForeground = true, expectedSession = session, internalRestart = true)
                     runCatching { setUnderlyingNetworks(emptyArray()) }
                         .onFailure { DiagnosticLog.append("Could not clear VPN underlying network: ${it.message}") }
                     synchronized(lifecycleLock) { stopping.set(false) }
@@ -2750,12 +2795,24 @@ class ZeroTierVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // Go through the automation controller, exactly like the home screen's power
+        // action: a direct ACTION_DISCONNECT would stop the session but leave a
+        // mobile-data auto-connect armed, so the VPN could come straight back.
+        val disconnectIntent = Intent(this, nova.lunavane.automation.AutomationActionReceiver::class.java)
+            .setAction(nova.lunavane.automation.AutomationActionReceiver.ACTION_MANUAL_DISCONNECT)
+        val disconnect = PendingIntent.getBroadcast(
+            this,
+            DISCONNECT_REQUEST_CODE,
+            disconnectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(launch)
             .setOngoing(!stopping.get())
+            .addAction(0, getString(R.string.action_disconnect), disconnect)
             .build()
     }
 
@@ -2774,6 +2831,10 @@ class ZeroTierVpnService : VpnService() {
         keepForeground: Boolean = false,
         expectedSession: Long? = null,
         stopRequestId: Long = 0L,
+        // True when the service immediately starts a successor session. Kept separate
+        // from keepForeground: onDestroy()/onRevoke() stop while foreground but must
+        // still report the runtime as stopped.
+        internalRestart: Boolean = false,
     ) {
         cancelPendingNetworkSwitchReconnect()
         networkSwitchDebouncePending.set(false)
@@ -2805,8 +2866,10 @@ class ZeroTierVpnService : VpnService() {
                     )
                 }
             }
-            val queued = executeCoreTask { completeStop(stoppedGeneration, stopRequestId) }
-            if (!queued) completeStop(stoppedGeneration, stopRequestId)
+            val queued = executeCoreTask {
+                completeStop(stoppedGeneration, stopRequestId, internalRestart)
+            }
+            if (!queued) completeStop(stoppedGeneration, stopRequestId, internalRestart)
             if (!keepForeground) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -2855,13 +2918,13 @@ class ZeroTierVpnService : VpnService() {
                 runCatching { NativeCore.destroy(handleToStop) }
             } finally {
                 coreHandle.clearIf(handleToStop)
-                completeStop(stoppedGeneration, stopRequestId)
+                completeStop(stoppedGeneration, stopRequestId, internalRestart)
             }
         }
         if (!queued) {
             runCatching { NativeCore.destroy(handleToStop) }
             coreHandle.clearIf(handleToStop)
-            completeStop(stoppedGeneration, stopRequestId)
+            completeStop(stoppedGeneration, stopRequestId, internalRestart)
         }
         DiagnosticLog.append("Tunnel stopped")
         if (!keepForeground) {
@@ -2870,7 +2933,27 @@ class ZeroTierVpnService : VpnService() {
         }
     }
 
-    private fun completeStop(stoppedGeneration: Long, stopRequestId: Long) {
+    private fun completeStop(
+        stoppedGeneration: Long,
+        stopRequestId: Long,
+        internalRestart: Boolean = false,
+    ) {
+        // Internal restarts (underlay switch, Planet change) stop the old Core but keep the
+        // service and immediately start a new session generation. Reporting "stopped" here
+        // would make automation believe the VPN is gone, so a trusted-Wi-Fi suspension could
+        // be missed or an extra connect issued. Only a stop that left no successor session
+        // reports the runtime as not running. The generation gate also keeps a stale cleanup
+        // task from overwriting a newer session's state.
+        val reportStopped = !internalRestart && synchronized(lifecycleLock) {
+            stopping.get() && sessionGeneration.get() == stoppedGeneration
+        }
+        if (reportStopped) {
+            // The session really ended, so the automation monitor must fall back to
+            // Android's default network instead of a binding that no longer exists.
+            // An internal restart keeps the previous binding on purpose.
+            ConnectionAutomationRuntime.notifyUnderlayBinding(null, null)
+            ConnectionAutomationRuntime.notifyVpnRunning(this, false)
+        }
         TunnelState.update { current ->
             val completed = maxOf(current.sessionStopCompletedGeneration, stoppedGeneration)
             current.copy(
@@ -2885,6 +2968,7 @@ class ZeroTierVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectionAutomationRuntime.notifyVpnAuthorization(this, false)
         stopTunnel()
         super.onRevoke()
     }

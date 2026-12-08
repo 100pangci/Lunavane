@@ -47,6 +47,9 @@ import nova.lunavane.BootStartupNotice
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
+import nova.lunavane.automation.AutomationPhase
+import nova.lunavane.automation.AutomationReason
+import nova.lunavane.automation.AutomationState
 import nova.lunavane.ui.components.DataRow
 import nova.lunavane.ui.components.EmptyMessage
 import nova.lunavane.ui.components.PowerButton
@@ -59,7 +62,10 @@ import nova.lunavane.ui.components.StatusTone
 internal fun HomeScreen(
     state: TunnelUiState,
     bootNotice: BootStartupNotice?,
+    automationState: AutomationState,
+    automationBlocked: String?,
     onDismissBootNotice: () -> Unit,
+    onResumeAutomation: () -> Unit,
     profiles: List<SavedNetwork>,
     enabledNetworkIds: Set<String>,
     actionPending: Boolean,
@@ -99,6 +105,30 @@ internal fun HomeScreen(
             .distinct()
     } else {
         state.assignedAddresses
+    }
+    // Automation states are shown by their own words so a trusted-Wi-Fi hold is
+    // never mistaken for a plain manual disconnection.
+    val automationHeadline: String? = when {
+        automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
+            stringResource(R.string.automation_phase_suspended)
+        automationState.phase == AutomationPhase.PAUSED_BY_USER ->
+            stringResource(R.string.automation_phase_user_paused)
+        automationState.phase == AutomationPhase.WAITING_FOR_NETWORK ->
+            stringResource(R.string.automation_phase_waiting_network)
+        automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION ->
+            stringResource(R.string.automation_phase_waiting_permission)
+        else -> null
+    }
+    val automationBody: String? = when {
+        automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
+            stringResource(R.string.home_automation_suspended_body)
+        automationState.phase == AutomationPhase.PAUSED_BY_USER ->
+            stringResource(R.string.home_automation_paused_body)
+        automationState.phase == AutomationPhase.WAITING_FOR_NETWORK ->
+            stringResource(R.string.home_automation_waiting_network_body)
+        automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION ->
+            stringResource(R.string.home_automation_waiting_permission_body)
+        else -> null
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -160,12 +190,17 @@ internal fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = connectionStatusLabel(shownStatus),
+                            text = if (!state.tunnelActive && automationHeadline != null) {
+                                automationHeadline
+                            } else {
+                                connectionStatusLabel(shownStatus)
+                            },
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = when {
                                 shownStatus.isFailure -> MaterialTheme.colorScheme.error
                                 shownStatus == ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.primary
+                                automationHeadline != null -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
                             textAlign = TextAlign.Center,
@@ -173,6 +208,8 @@ internal fun HomeScreen(
                         Text(
                             text = if (!hasNetworks) {
                                 stringResource(R.string.home_add_network_body)
+                            } else if (!state.tunnelActive && automationBody != null) {
+                                automationBody
                             } else {
                                 connectionStatusDescription(shownStatus, state)
                             },
@@ -182,6 +219,15 @@ internal fun HomeScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
+                }
+
+                if (state.tunnelActive && automationState.reason == AutomationReason.MOBILE_DATA_ACTIVE) {
+                    Text(
+                        text = stringResource(R.string.home_automation_mobile_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
 
                 if (!hasNetworks) {
@@ -202,6 +248,58 @@ internal fun HomeScreen(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         onAction = onOpenNetworks,
+                    )
+                }
+
+                if (automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
+                    // Deliberately a different colour than a plain disconnected state:
+                    // this is an intentional hold, not a failure and not a manual stop.
+                    PromptCard(
+                        title = stringResource(R.string.home_automation_suspended_title),
+                        body = stringResource(R.string.home_automation_suspended_body),
+                        actionLabel = stringResource(R.string.action_open_diagnostics),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onAction = onOpenDiagnostics,
+                    )
+                } else if (automationState.phase == AutomationPhase.PAUSED_BY_USER) {
+                    PromptCard(
+                        title = stringResource(R.string.home_automation_paused_title),
+                        body = stringResource(R.string.home_automation_paused_body),
+                        actionLabel = stringResource(R.string.automation_resume),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onAction = onResumeAutomation,
+                    )
+                } else if (automationState.phase == AutomationPhase.WAITING_FOR_NETWORK && hasNetworks) {
+                    HintCard(
+                        text = stringResource(R.string.home_automation_waiting_network_body),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                } else if (automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION && hasNetworks) {
+                    HintCard(
+                        text = stringResource(R.string.home_automation_waiting_permission_body),
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+
+                if (state.tunnelActive && automationState.overrideActive) {
+                    HintCard(
+                        text = stringResource(R.string.home_automation_override_body),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+
+                if (automationBlocked != null) {
+                    HintCard(
+                        text = stringResource(R.string.home_automation_listener_blocked_body),
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        actionLabel = stringResource(R.string.action_open_diagnostics),
+                        onAction = onOpenDiagnostics,
                     )
                 }
 

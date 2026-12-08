@@ -41,6 +41,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
+import nova.lunavane.automation.AutomationState
+import nova.lunavane.automation.ConnectionAutomationSettings
+import nova.lunavane.automation.ConnectionAutomationSnapshot
+import nova.lunavane.automation.TrustedWifiProfile
 import nova.lunavane.ConfigurationApplyMode
 import nova.lunavane.ConfigurationImportSession
 import nova.lunavane.DiagnosticEntry
@@ -79,9 +83,26 @@ internal fun LunavaneApp(
     appVersion: String,
     bootSettings: BootStartupSettings,
     bootNotice: BootStartupNotice?,
+    automationSettings: ConnectionAutomationSnapshot,
+    automationState: AutomationState,
+    automationBlocked: String?,
+    wifiPermissionDenied: Boolean,
+    wifiLocationOff: Boolean,
+    wifiBackgroundLocationMissing: Boolean,
     infrastructure: InfrastructureSnapshot,
     infrastructureMessage: String,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onSetMobileDataAutoConnect: (Boolean) -> Unit,
+    onSetTrustedWifiEnabled: (Boolean) -> Unit,
+    onSaveTrustedProfile: (TrustedWifiProfile) -> Unit,
+    onDeleteTrustedProfile: (String) -> Unit,
+    onSetTrustedProfileEnabled: (String, Boolean) -> Unit,
+    onPauseAutomation: () -> Unit,
+    onResumeAutomation: () -> Unit,
+    onRequestWifiPermission: () -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    onRefreshWifiIdentity: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onSetStartOnBoot: (Boolean) -> Unit,
     onSetAutoConnectOnBoot: (Boolean) -> Unit,
@@ -103,9 +124,9 @@ internal fun LunavaneApp(
     onSaveTrafficRouting: (TrafficRoutingConfig) -> Boolean,
     onReloadApplications: () -> Unit,
     onImportConfiguration: () -> Unit,
-    onExportConfiguration: () -> Unit,
+    onExportConfiguration: (Boolean) -> Unit,
     onDismissConfigurationPreview: () -> Unit,
-    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
+    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean, Boolean) -> Boolean,
     onAddNetwork: (String, String) -> Boolean,
     onRenameNetwork: (String, String) -> Boolean,
     onDeleteNetwork: (String) -> Unit,
@@ -194,7 +215,10 @@ internal fun LunavaneApp(
                         AppTab.HOME -> HomeScreen(
                             state = state,
                             bootNotice = bootNotice,
+                            automationState = automationState,
+                            automationBlocked = automationBlocked,
                             onDismissBootNotice = onDismissBootNotice,
+                            onResumeAutomation = onResumeAutomation,
                             profiles = profiles,
                             enabledNetworkIds = enabledNetworkIds,
                             actionPending = actionPending,
@@ -231,6 +255,8 @@ internal fun LunavaneApp(
                         AppTab.DIAGNOSTICS -> DiagnosticsScreen(
                             state = state,
                             diagnostics = diagnostics,
+                            automationState = automationState,
+                            automationBlocked = automationBlocked,
                             onSetRouteRule = onSetRouteRule,
                             onClearDiagnostics = onClearDiagnostics,
                         )
@@ -243,6 +269,22 @@ internal fun LunavaneApp(
                         appVersion = appVersion,
                         bootSettings = bootSettings,
                         bootNotice = bootNotice,
+                        automationSettings = automationSettings,
+                        automationState = automationState,
+                        wifiPermissionDenied = wifiPermissionDenied,
+                        wifiLocationOff = wifiLocationOff,
+                        wifiBackgroundLocationMissing = wifiBackgroundLocationMissing,
+                        onSetMobileDataAutoConnect = onSetMobileDataAutoConnect,
+                        onSetTrustedWifiEnabled = onSetTrustedWifiEnabled,
+                        onSaveTrustedProfile = onSaveTrustedProfile,
+                        onDeleteTrustedProfile = onDeleteTrustedProfile,
+                        onSetTrustedProfileEnabled = onSetTrustedProfileEnabled,
+                        onPauseAutomation = onPauseAutomation,
+                        onResumeAutomation = onResumeAutomation,
+                        onRequestWifiPermission = onRequestWifiPermission,
+                        onRequestBackgroundLocation = onRequestBackgroundLocation,
+                        onOpenLocationSettings = onOpenLocationSettings,
+                        onRefreshWifiIdentity = onRefreshWifiIdentity,
                         infrastructure = infrastructure,
                         infrastructureMessage = infrastructureMessage,
                         tunnelState = state,
@@ -317,6 +359,7 @@ private fun ShellTopBar(
                 SettingsPage.INFRASTRUCTURE -> stringResource(R.string.infrastructure_settings_title)
                 SettingsPage.TRAFFIC_ROUTING -> stringResource(R.string.traffic_routing_title)
                 SettingsPage.CONFIGURATION -> stringResource(R.string.configuration_transfer_title)
+                SettingsPage.TRUSTED_WIFI -> stringResource(R.string.automation_trusted_wifi_page_title)
             }
         }
     }

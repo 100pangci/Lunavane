@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -32,6 +33,15 @@ import nova.lunavane.ui.NovaTheme
 import nova.lunavane.ui.ThemeMode
 import nova.lunavane.ui.isValidMoonSeed
 import nova.lunavane.ui.isValidMoonWorldId
+import nova.lunavane.automation.AutomationAppVisibility
+import nova.lunavane.automation.AutomationState
+import nova.lunavane.automation.ConnectionAutomationRuntime
+import nova.lunavane.automation.ConnectionAutomationSnapshot
+import nova.lunavane.automation.ConnectionAutomationStore
+import nova.lunavane.automation.TrustedWifiProfile
+import nova.lunavane.automation.WifiIdentityReader
+import nova.lunavane.automation.removeTrustedProfile
+import nova.lunavane.automation.upsertTrustedProfile
 import nova.lunavane.vpn.TrafficRoutingConfig
 import nova.lunavane.vpn.ZeroTierVpnService
 import nova.lunavane.vpn.stopRequestCompleted
@@ -87,6 +97,12 @@ class MainActivity : ComponentActivity() {
     private val permissionDenied = MutableStateFlow(false)
     private val appearance = MutableStateFlow(AppearanceSettings())
     private val bootSettings = MutableStateFlow(BootStartupSettings())
+    private val automationSnapshot = MutableStateFlow(ConnectionAutomationSnapshot())
+    private val automationState = MutableStateFlow(AutomationState())
+    private val automationBlocked = MutableStateFlow<String?>(null)
+    private val wifiPermissionDenied = MutableStateFlow(false)
+    private val wifiLocationOff = MutableStateFlow(false)
+    private val wifiBackgroundLocationMissing = MutableStateFlow(false)
     private val bootNotice = MutableStateFlow<BootStartupNotice?>(null)
     private val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private val markedUsedNetworkIds = mutableSetOf<String>()
@@ -130,6 +146,10 @@ class MainActivity : ComponentActivity() {
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
         infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        automationSnapshot.value = ConnectionAutomationStore.read(this)
+        val automationController = ConnectionAutomationRuntime.ensureStarted(this)
+        automationState.value = automationController.currentState
+        updateWifiPermissionState()
         enableEdgeToEdge()
         TunnelState.update {
             it.copy(
@@ -160,6 +180,18 @@ class MainActivity : ComponentActivity() {
                     val bootSettingsState by bootSettings.collectAsState()
                     val bootNoticeState by bootNotice.collectAsState()
                     val infrastructureState by infrastructure.collectAsState()
+                    val automationSettingsState by automationSnapshot.collectAsState()
+                    val wifiDeniedState by wifiPermissionDenied.collectAsState()
+                    val wifiLocationOffState by wifiLocationOff.collectAsState()
+                    val wifiBackgroundMissingState by wifiBackgroundLocationMissing.collectAsState()
+                    val automationController = remember {
+                        ConnectionAutomationRuntime.ensureStarted(this@MainActivity)
+                    }
+                    val automationRuntime by automationController.state.collectAsState()
+                    val automationBlockedState by automationController.blocked.collectAsState()
+                    LaunchedEffect(automationRuntime) {
+                        automationState.value = automationRuntime
+                    }
 
                     LaunchedEffect(state.infrastructureMessage, state.importedMoonIds) {
                         if (state.infrastructureMessage.isNotBlank()) {
@@ -270,12 +302,29 @@ class MainActivity : ComponentActivity() {
                         appVersion = BuildConfig.VERSION_NAME,
                         bootSettings = bootSettingsState,
                         bootNotice = bootNoticeState,
+                        automationSettings = automationSettingsState,
+                        automationState = automationRuntime,
+                        automationBlocked = automationBlockedState,
+                        wifiPermissionDenied = wifiDeniedState,
+                        wifiLocationOff = wifiLocationOffState,
+                        wifiBackgroundLocationMissing = wifiBackgroundMissingState,
                         infrastructure = infrastructureState,
                         infrastructureMessage = state.infrastructureMessage,
                         onThemeModeChange = ::setThemeMode,
                         onDynamicColorChange = ::setDynamicColor,
                         onSetStartOnBoot = ::setStartOnBoot,
                         onSetAutoConnectOnBoot = ::setAutoConnectOnBoot,
+                        onSetMobileDataAutoConnect = ::setMobileDataAutoConnect,
+                        onSetTrustedWifiEnabled = ::setTrustedWifiEnabled,
+                        onSaveTrustedProfile = ::saveTrustedProfile,
+                        onDeleteTrustedProfile = ::deleteTrustedProfile,
+                        onSetTrustedProfileEnabled = ::setTrustedProfileEnabled,
+                        onPauseAutomation = ::pauseAutomation,
+                        onResumeAutomation = ::resumeAutomation,
+                        onRequestWifiPermission = ::requestWifiPermission,
+                        onRequestBackgroundLocation = ::requestBackgroundLocation,
+                        onOpenLocationSettings = ::openLocationSettings,
+                        onRefreshWifiIdentity = ::refreshWifiIdentity,
                         onDismissBootNotice = ::dismissBootNotice,
                         onImportPlanet = ::launchPlanetImport,
                         onExportPlanet = ::exportPlanet,
@@ -316,13 +365,30 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Android 14 only lets a background app create a `location` foreground
+        // service with "all the time" location; the automation service checks this
+        // flag when it picks its foreground-service type.
+        AutomationAppVisibility.update(true)
+    }
+
     override fun onResume() {
         super.onResume()
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
         infrastructure.value = WorldInfrastructureStore.snapshot(this)
         trafficRouting.value = TrafficRoutingStore.load(this).config
+        // Location permission or the system location switch may have changed while the
+        // user was in system settings; re-evaluate before showing the trusted-Wi-Fi page.
+        updateWifiPermissionState()
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
         loadInstalledApplications()
+    }
+
+    override fun onStop() {
+        AutomationAppVisibility.update(false)
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -424,8 +490,6 @@ class MainActivity : ComponentActivity() {
      */
     private fun connectAll() {
         val action = beginAction(PendingKind.CONNECT) ?: return
-        BootStartupStore.clearManualDisconnect(this)
-        bootNotice.value = BootStartupStore.pendingNotice(this)
         val profiles = NetworkProfileStore.read(this)
         if (profiles.profiles.isEmpty() || profiles.enabledNetworkIds.isEmpty()) {
             DiagnosticLog.append("No enabled network is available to connect")
@@ -436,7 +500,9 @@ class MainActivity : ComponentActivity() {
         permissionDenied.value = false
         TunnelState.clearError()
         if (TunnelState.state.value.tunnelActive) {
-            startTunnel(action)
+            // Already running: reuse the existing sync path instead of restarting.
+            ConnectionAutomationRuntime.ensureStarted(this).manualConnect(action.requestId)
+            finishAction(action)
         } else {
             requestNotificationPermissionThenVpn()
         }
@@ -490,20 +556,12 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnectAll() {
         val action = beginAction(PendingKind.DISCONNECT) ?: return
-        BootStartupStore.recordManualDisconnect(this, BootStartupStore.currentBootId(this))
         bootNotice.value = null
         permissionDenied.value = false
         TunnelState.clearError()
-        val started = runCatching {
-            startService(
-                Intent(this, ZeroTierVpnService::class.java)
-                    .setAction(ZeroTierVpnService.ACTION_DISCONNECT)
-                    .putExtra(ZeroTierVpnService.EXTRA_STOP_REQUEST_ID, action.requestId),
-            )
-        }.onFailure {
-            DiagnosticLog.append("Could not stop the VPN service: ${it.message}")
-        }.isSuccess
-        if (!started) finishAction(action)
+        // The controller records the manual stop for this boot and owns delivery, so
+        // a manual stop always pauses automation and suppresses boot reconnect.
+        ConnectionAutomationRuntime.ensureStarted(this).manualDisconnect(action.requestId)
     }
 
     /**
@@ -659,6 +717,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Grants the location permissions Android needs to read the connected Wi-Fi
+     * identity. Requested only when the user turns trusted Wi-Fi on, never at
+     * startup; mobile-data auto-connect never depends on it.
+     */
+    private val wifiIdentityPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        DiagnosticLog.append(
+            if (granted) {
+                "Wi-Fi identity permission granted"
+            } else {
+                "Wi-Fi identity permission was not granted; trusted Wi-Fi stays unmatched"
+            },
+        )
+        updateWifiPermissionState()
+        if (granted && !WifiIdentityReader.locationEnabled(this)) {
+            openLocationSettings()
+        }
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+        // "All the time" is a separate step on Android 11+ that leaves the app for
+        // the system settings page. It is offered as an explicit action on the
+        // trusted-Wi-Fi page (see the missing-background-location notice) instead of
+        // being launched right after every foreground grant.
+    }
+
+    /**
+     * `ACCESS_BACKGROUND_LOCATION` cannot be requested together with fine location.
+     * On Android 11+ the request opens the system location settings page instead of
+     * showing a dialog, and the result arrives through this callback as well.
+     */
+    private val backgroundLocationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        DiagnosticLog.append(
+            if (granted) {
+                "Background Wi-Fi identity access granted"
+            } else {
+                "Background Wi-Fi identity access was not granted; " +
+                    "trusted Wi-Fi matching only works while the app is visible"
+            },
+        )
+        updateWifiPermissionState()
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+    }
+
     private fun markPermissionDenied() {
         permissionDenied.value = true
         DiagnosticLog.append("VPN permission was not granted")
@@ -666,24 +771,9 @@ class MainActivity : ComponentActivity() {
 
     private fun startTunnel(action: PendingAction) {
         if (action.kind != PendingKind.CONNECT) return
-        val intent = Intent(this, ZeroTierVpnService::class.java)
-            .setAction(ZeroTierVpnService.ACTION_CONNECT)
-            .putExtra(ZeroTierVpnService.EXTRA_CONNECT_REQUEST_ID, action.requestId)
-        val started = runCatching {
-            ContextCompat.startForegroundService(this, intent)
-        }.onFailure { exception ->
-            val message = exception.message ?: "Unable to start the VPN service"
-            DiagnosticLog.append("Could not start the VPN service: $message")
-            TunnelState.update {
-                it.copy(
-                    status = "Failed",
-                    detail = message,
-                    lastError = message,
-                    connectRequestId = action.requestId,
-                )
-            }
-        }.isSuccess
-        if (!started) finishAction(action)
+        // The controller performs the start with the caller's request id and records
+        // that this was a manual action, so automation never overrides it.
+        ConnectionAutomationRuntime.ensureStarted(this).manualConnect(action.requestId)
     }
 
     private fun sendSyncRequest(requestId: Long, retryNetworkId: String = "") {
@@ -992,14 +1082,173 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun currentClientConfiguration(): ClientConfigurationDocument = ClientConfigurationDocument(
-        networks = NetworkProfileStore.read(this),
-        trafficRouting = TrafficRoutingStore.read(this),
-        appearance = appearance.value,
-        moonSeeds = MoonStore.read(this),
-        importedMoonIds = MoonStore.readImportedWorldIds(this),
-        importedMoonSources = MoonStore.readImportedSources(this),
-    )
+    private fun persistAutomationSnapshot(
+        transform: (ConnectionAutomationSnapshot) -> ConnectionAutomationSnapshot,
+    ) {
+        val current = ConnectionAutomationStore.read(this)
+        val updated = transform(current)
+        if (!ConnectionAutomationStore.write(this, updated)) {
+            DiagnosticLog.append("Could not persist connection automation settings")
+            return
+        }
+        automationSnapshot.value = ConnectionAutomationStore.read(this)
+        ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
+        updateWifiPermissionState()
+    }
+
+    private fun setMobileDataAutoConnect(enabled: Boolean) {
+        persistAutomationSnapshot { current ->
+            current.copy(settings = current.settings.copy(mobileDataAutoConnect = enabled))
+        }
+        DiagnosticLog.append("Mobile-data auto-connect ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    private fun setTrustedWifiEnabled(enabled: Boolean) {
+        persistAutomationSnapshot { current ->
+            current.copy(settings = current.settings.copy(trustedWifiEnabled = enabled))
+        }
+        DiagnosticLog.append("Trusted Wi-Fi ${if (enabled) "enabled" else "disabled"}")
+        // Ask for the identity permission only when the feature is turned on.
+        // Background location is not requested here: on Android 11+ it leaves the
+        // app for the system settings page, so the trusted-Wi-Fi page offers it as
+        // an explicit action instead of interrupting every toggle.
+        if (enabled && !WifiIdentityReader.hasPermission(this)) {
+            requestWifiPermission()
+        }
+    }
+
+    private fun saveTrustedProfile(profile: TrustedWifiProfile) {
+        persistAutomationSnapshot { current ->
+            current.copy(trustedProfiles = upsertTrustedProfile(current.trustedProfiles, profile))
+        }
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+    }
+
+    private fun deleteTrustedProfile(profileId: String) {
+        persistAutomationSnapshot { current ->
+            current.copy(trustedProfiles = removeTrustedProfile(current.trustedProfiles, profileId))
+        }
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+    }
+
+    private fun setTrustedProfileEnabled(profileId: String, enabled: Boolean) {
+        persistAutomationSnapshot { current ->
+            val profiles = current.trustedProfiles.map { profile ->
+                if (profile.id == profileId) profile.copy(enabled = enabled) else profile
+            }
+            current.copy(trustedProfiles = profiles)
+        }
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+    }
+
+    private fun pauseAutomation() {
+        ConnectionAutomationRuntime.ensureStarted(this).pauseAutomation()
+        DiagnosticLog.append("Automation paused by the user")
+    }
+
+    private fun resumeAutomation() {
+        ConnectionAutomationRuntime.ensureStarted(this).resumeAutomation()
+        DiagnosticLog.append("Automation resumed by the user")
+    }
+
+    private fun requestWifiPermission() {
+        val permissions = WifiIdentityReader.permissions()
+        val missing = permissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (!WifiIdentityReader.locationEnabled(this)) {
+                // SSID/BSSID stay redacted until system location is switched on.
+                openLocationSettings()
+            } else {
+                ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+            }
+            updateWifiPermissionState()
+            requestBackgroundLocationIfNeeded()
+            return
+        }
+        runCatching { wifiIdentityPermission.launch(missing.toTypedArray()) }.onFailure {
+            DiagnosticLog.append("Could not request the Wi-Fi identity permission: ${it.message}")
+            updateWifiPermissionState()
+        }
+    }
+
+    /**
+     * Asks for "Allow all the time" once trusted Wi-Fi is on and fine location is
+     * already granted. Without it the connected identity is redacted as soon as the
+     * app leaves the foreground, and Android 14+ refuses to create the
+     * `location`-type automation service from the background.
+     */
+    private fun requestBackgroundLocationIfNeeded() {
+        val enabled = automationSnapshot.value.settings.trustedWifiEnabled
+        if (!enabled ||
+            !WifiIdentityReader.hasPermission(this) ||
+            WifiIdentityReader.hasBackgroundLocationPermission(this)
+        ) {
+            updateWifiPermissionState()
+            return
+        }
+        runCatching {
+            backgroundLocationPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }.onFailure {
+            DiagnosticLog.append("Could not request background location access: ${it.message}")
+            updateWifiPermissionState()
+        }
+    }
+
+    /** The trusted-Wi-Fi page's "allow in the background" action. */
+    private fun requestBackgroundLocation() {
+        requestBackgroundLocationIfNeeded()
+    }
+
+    private fun openLocationSettings() {
+        val launched = runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+        if (!launched) {
+            DiagnosticLog.append("Could not open the system location settings")
+        }
+    }
+
+    private fun refreshWifiIdentity() {
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+        updateWifiPermissionState()
+    }
+
+    private fun updateWifiPermissionState() {
+        val enabled = automationSnapshot.value.settings.trustedWifiEnabled
+        val hasPermission = WifiIdentityReader.hasPermission(this)
+        wifiPermissionDenied.value = enabled && !hasPermission
+        wifiLocationOff.value = enabled && hasPermission && !WifiIdentityReader.locationEnabled(this)
+        wifiBackgroundLocationMissing.value = enabled &&
+            hasPermission &&
+            !WifiIdentityReader.hasBackgroundLocationPermission(this)
+    }
+
+    private fun currentClientConfiguration(
+        includeTrustedWifi: Boolean = true,
+    ): ClientConfigurationDocument {
+        val automation = ConnectionAutomationStore.read(this)
+        return ClientConfigurationDocument(
+            networks = NetworkProfileStore.read(this),
+            trafficRouting = TrafficRoutingStore.read(this),
+            appearance = appearance.value,
+            moonSeeds = MoonStore.read(this),
+            importedMoonIds = MoonStore.readImportedWorldIds(this),
+            importedMoonSources = MoonStore.readImportedSources(this),
+            trustedWifi = if (includeTrustedWifi) {
+                TrustedWifiConfiguration(
+                    trustedWifiEnabled = automation.settings.trustedWifiEnabled,
+                    profiles = automation.trustedProfiles,
+                )
+            } else {
+                TrustedWifiConfiguration(trustedWifiEnabled = false, profiles = emptyList())
+            },
+        )
+    }
 
     private fun launchConfigurationImport() {
         configurationIoSequence.incrementAndGet()
@@ -1034,6 +1283,8 @@ class MainActivity : ComponentActivity() {
                         currentNetworks = NetworkProfileStore.read(this@MainActivity),
                         currentTraffic = TrafficRoutingStore.read(this@MainActivity),
                         imported = document,
+                        currentTrustedWifiIds = ConnectionAutomationStore.read(this@MainActivity)
+                            .trustedProfiles.mapTo(hashSetOf()) { it.id },
                     )
                 }.getOrNull()
                 mainHandler.post {
@@ -1058,13 +1309,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchConfigurationExport() {
+    private fun launchConfigurationExport(includeTrustedWifi: Boolean) {
         configurationImportError.value = null
         val request = configurationIoSequence.incrementAndGet()
         runCatching {
             configurationIoExecutor.execute {
                 val bytes = runCatching {
-                    ClientConfigurationCodec.encode(currentClientConfiguration()).toByteArray(Charsets.UTF_8)
+                    ClientConfigurationCodec.encode(
+                        currentClientConfiguration(includeTrustedWifi = includeTrustedWifi),
+                    ).toByteArray(Charsets.UTF_8)
                 }.getOrNull()
                 mainHandler.post {
                     if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
@@ -1074,6 +1327,9 @@ class MainActivity : ComponentActivity() {
                         } else {
                             pendingConfigurationExportBytes = bytes
                             configurationDocumentWriter.launch("lunavane-config.json")
+                            if (includeTrustedWifi) {
+                                DiagnosticLog.append("Exported client configuration including trusted Wi-Fi identifiers")
+                            }
                         }
                     }
                 }
@@ -1123,6 +1379,7 @@ class MainActivity : ComponentActivity() {
         preferImportedConflicts: Boolean,
         importTrafficRouting: Boolean,
         importAppearance: Boolean,
+        importTrustedWifi: Boolean = false,
     ): Boolean {
         val session = configurationImportPreview.value ?: return false
         val current = currentClientConfiguration()
@@ -1133,6 +1390,7 @@ class MainActivity : ComponentActivity() {
             preferImportedConflicts = preferImportedConflicts,
             importTrafficRouting = importTrafficRouting,
             importAppearance = importAppearance,
+            importTrustedWifi = importTrustedWifi,
         )
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         val editor = preferences.edit()
@@ -1149,6 +1407,21 @@ class MainActivity : ComponentActivity() {
             )
             editor.putString(KEY_THEME_MODE, updated.appearance.themeMode.name)
             editor.putBoolean(KEY_DYNAMIC_COLOR, updated.appearance.dynamicColor)
+            val currentAutomation = ConnectionAutomationStore.read(this)
+            ConnectionAutomationStore.stage(
+                editor,
+                ConnectionAutomationSnapshot(
+                    settings = currentAutomation.settings.copy(
+                        // Import never enables the trusted-Wi-Fi feature itself.
+                        trustedWifiEnabled = currentAutomation.settings.trustedWifiEnabled,
+                    ),
+                    trustedProfiles = if (importTrustedWifi) {
+                        updated.trustedWifi.profiles
+                    } else {
+                        currentAutomation.trustedProfiles
+                    },
+                ),
+            )
         } catch (exception: Exception) {
             DiagnosticLog.append("Could not stage imported configuration: ${exception.message}")
             return false
@@ -1167,6 +1440,10 @@ class MainActivity : ComponentActivity() {
             )
             rollback.putString(KEY_THEME_MODE, current.appearance.themeMode.name)
             rollback.putBoolean(KEY_DYNAMIC_COLOR, current.appearance.dynamicColor)
+            ConnectionAutomationStore.stage(
+                rollback,
+                ConnectionAutomationStore.read(this),
+            )
             rollback.commit()
             DiagnosticLog.append("Could not commit imported configuration; the previous preferences were restored")
             return false
@@ -1181,6 +1458,8 @@ class MainActivity : ComponentActivity() {
             )
         }
         infrastructure.value = WorldInfrastructureStore.snapshot(this)
+        automationSnapshot.value = ConnectionAutomationStore.read(this)
+        ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
         configurationImportPreview.value = null
         configurationImportError.value = getString(R.string.configuration_import_complete)
         DiagnosticLog.append("Imported client configuration using ${mode.name.lowercase()} mode")

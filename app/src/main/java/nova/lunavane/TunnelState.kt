@@ -141,6 +141,12 @@ internal data class TunnelUiState(
     val excludedTunRoutes: List<String> = emptyList(),
     val dnsPolicyMode: String = "AUTOMATIC",
     val dnsTransport: String? = null,
+    /** Set when Android refused to keep the automation network listener alive. */
+    val automationListenerBlocked: String? = null,
+    /** Set when an automation stop was requested by trusted Wi-Fi, kept for diagnostics. */
+    val automationSuspendedProfile: String = "",
+    /** Set when the last session ended because automation asked it to. */
+    val automationStoppedSession: Boolean = false,
 ) {
     val connectedNetworkCount: Int
         get() = if (tunnelActive && !rebuildingUnderlay && recoveryPhase == NetworkRecoveryPhase.READY &&

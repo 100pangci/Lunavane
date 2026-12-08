@@ -50,6 +50,10 @@ import nova.lunavane.TunnelUiState
 import nova.lunavane.WorldInfo
 import nova.lunavane.WorldType
 import nova.lunavane.SavedNetwork
+import nova.lunavane.automation.AutomationState
+import nova.lunavane.automation.ConnectionAutomationSnapshot
+import nova.lunavane.automation.TrustedWifiProfile
+import nova.lunavane.automation.WifiIdentityReader
 import nova.lunavane.vpn.TrafficRoutingConfig
 import nova.lunavane.ui.components.BrandMark
 import nova.lunavane.ui.components.ClickableRow
@@ -66,6 +70,7 @@ internal enum class SettingsPage {
     INFRASTRUCTURE,
     TRAFFIC_ROUTING,
     CONFIGURATION,
+    TRUSTED_WIFI,
 }
 
 @Composable
@@ -77,6 +82,11 @@ internal fun SettingsScreen(
     appVersion: String,
     bootSettings: BootStartupSettings,
     bootNotice: BootStartupNotice?,
+    automationSettings: ConnectionAutomationSnapshot,
+    automationState: AutomationState,
+    wifiPermissionDenied: Boolean,
+    wifiLocationOff: Boolean,
+    wifiBackgroundLocationMissing: Boolean,
     infrastructure: InfrastructureSnapshot,
     infrastructureMessage: String,
     tunnelState: TunnelUiState,
@@ -89,6 +99,17 @@ internal fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onSetStartOnBoot: (Boolean) -> Unit,
     onSetAutoConnectOnBoot: (Boolean) -> Unit,
+    onSetMobileDataAutoConnect: (Boolean) -> Unit,
+    onSetTrustedWifiEnabled: (Boolean) -> Unit,
+    onSaveTrustedProfile: (TrustedWifiProfile) -> Unit,
+    onDeleteTrustedProfile: (String) -> Unit,
+    onSetTrustedProfileEnabled: (String, Boolean) -> Unit,
+    onPauseAutomation: () -> Unit,
+    onResumeAutomation: () -> Unit,
+    onRequestWifiPermission: () -> Unit,
+    onRequestBackgroundLocation: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    onRefreshWifiIdentity: () -> Unit,
     onDismissBootNotice: () -> Unit,
     onImportPlanet: () -> Unit,
     onExportPlanet: () -> Unit,
@@ -102,9 +123,9 @@ internal fun SettingsScreen(
     onSaveTrafficRouting: (TrafficRoutingConfig) -> Boolean,
     onReloadApplications: () -> Unit,
     onImportConfiguration: () -> Unit,
-    onExportConfiguration: () -> Unit,
+    onExportConfiguration: (Boolean) -> Unit,
     onDismissConfigurationPreview: () -> Unit,
-    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean) -> Boolean,
+    onApplyConfiguration: (ConfigurationApplyMode, Boolean, Boolean, Boolean, Boolean) -> Boolean,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
     when (page) {
@@ -115,10 +136,16 @@ internal fun SettingsScreen(
             appVersion = appVersion,
             bootSettings = bootSettings,
             bootNotice = bootNotice,
+            automationSettings = automationSettings,
+            automationState = automationState,
             onThemeModeChange = onThemeModeChange,
             onDynamicColorChange = onDynamicColorChange,
             onSetStartOnBoot = onSetStartOnBoot,
             onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
+            onSetMobileDataAutoConnect = onSetMobileDataAutoConnect,
+            onSetTrustedWifiEnabled = onSetTrustedWifiEnabled,
+            onPauseAutomation = onPauseAutomation,
+            onResumeAutomation = onResumeAutomation,
             onDismissBootNotice = onDismissBootNotice,
             onOpenPage = onOpenPage,
         )
@@ -154,6 +181,23 @@ internal fun SettingsScreen(
             onDismissPreview = onDismissConfigurationPreview,
             onApply = onApplyConfiguration,
         )
+        SettingsPage.TRUSTED_WIFI -> TrustedWifiSettingsScreen(
+            automationState = automationState,
+            profiles = automationSettings.trustedProfiles,
+            trustedWifiEnabled = automationSettings.settings.trustedWifiEnabled,
+            wifiPermissionDenied = wifiPermissionDenied,
+            wifiLocationOff = wifiLocationOff,
+            wifiBackgroundLocationMissing = wifiBackgroundLocationMissing,
+            permissionRequirement = WifiIdentityReader.requiredRequirement(),
+            onSetTrustedWifiEnabled = onSetTrustedWifiEnabled,
+            onSaveProfile = onSaveTrustedProfile,
+            onDeleteProfile = onDeleteTrustedProfile,
+            onSetProfileEnabled = onSetTrustedProfileEnabled,
+            onRequestWifiPermission = onRequestWifiPermission,
+            onRequestBackgroundLocation = onRequestBackgroundLocation,
+            onOpenLocationSettings = onOpenLocationSettings,
+            onRefreshWifiIdentity = onRefreshWifiIdentity,
+        )
     }
 }
 
@@ -165,10 +209,16 @@ private fun SettingsRoot(
     appVersion: String,
     bootSettings: BootStartupSettings,
     bootNotice: BootStartupNotice?,
+    automationSettings: ConnectionAutomationSnapshot,
+    automationState: AutomationState,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onSetStartOnBoot: (Boolean) -> Unit,
     onSetAutoConnectOnBoot: (Boolean) -> Unit,
+    onSetMobileDataAutoConnect: (Boolean) -> Unit,
+    onSetTrustedWifiEnabled: (Boolean) -> Unit,
+    onPauseAutomation: () -> Unit,
+    onResumeAutomation: () -> Unit,
     onDismissBootNotice: () -> Unit,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
@@ -272,6 +322,47 @@ private fun SettingsRoot(
                     TextButton(onClick = onDismissBootNotice) {
                         Text(stringResource(R.string.action_dismiss))
                     }
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.automation_settings_title)) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.automation_mobile_data_title),
+                    summary = stringResource(R.string.automation_mobile_data_summary),
+                    checked = automationSettings.settings.mobileDataAutoConnect,
+                    onCheckedChange = onSetMobileDataAutoConnect,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsSwitchRow(
+                    title = stringResource(R.string.automation_trusted_wifi_title),
+                    summary = stringResource(R.string.automation_trusted_wifi_summary),
+                    checked = automationSettings.settings.trustedWifiEnabled,
+                    onCheckedChange = onSetTrustedWifiEnabled,
+                )
+                ClickableRow(
+                    title = stringResource(R.string.automation_trusted_wifi_manage),
+                    onClick = { onOpenPage(SettingsPage.TRUSTED_WIFI) },
+                    trailing = { Chevron() },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (automationState.pausedByUser) {
+                    Text(
+                        text = stringResource(R.string.automation_pause_active),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onResumeAutomation) {
+                        Text(stringResource(R.string.automation_resume))
+                    }
+                } else {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.automation_pause_title),
+                        summary = stringResource(R.string.automation_pause_summary),
+                        checked = false,
+                        onCheckedChange = { paused -> if (paused) onPauseAutomation() },
+                    )
                 }
             }
         }

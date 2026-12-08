@@ -36,6 +36,9 @@ import nova.lunavane.NetworkRuntimeUiState
 import nova.lunavane.R
 import nova.lunavane.TunnelUiState
 import nova.lunavane.VirtualNetworkState
+import nova.lunavane.automation.AutomationPause
+import nova.lunavane.automation.AutomationState
+import nova.lunavane.automation.StabilityTarget
 import nova.lunavane.vpn.MultiNetworkRouteRules
 import nova.lunavane.vpn.NetworkRecoveryPhase
 import nova.lunavane.vpn.RoutingConflict
@@ -56,6 +59,8 @@ private val LogTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 internal fun DiagnosticsScreen(
     state: TunnelUiState,
     diagnostics: List<DiagnosticEntry>,
+    automationState: AutomationState,
+    automationBlocked: String?,
     onSetRouteRule: (String, String?) -> Boolean,
     onClearDiagnostics: () -> Unit,
 ) {
@@ -247,6 +252,13 @@ internal fun DiagnosticsScreen(
             item {
                 RouteConflictsCard(state = state, onSetRouteRule = onSetRouteRule)
             }
+        }
+
+        item {
+            AutomationDiagnosticsCard(
+                automationState = automationState,
+                automationBlocked = automationBlocked,
+            )
         }
 
         item {
@@ -633,6 +645,112 @@ private fun routingConflictTone(conflict: RoutingConflict): StatusTone {
         RoutingConflictKind.DUPLICATE_ADDRESS,
         -> StatusTone.WARNING
         else -> StatusTone.NEUTRAL
+    }
+}
+
+@Composable
+private fun AutomationDiagnosticsCard(
+    automationState: AutomationState,
+    automationBlocked: String?,
+) {
+    SectionCard(title = stringResource(R.string.automation_decision_title)) {
+        DataRow(
+            label = stringResource(R.string.automation_decision_phase),
+            value = automationPhaseLabel(automationState.phase),
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_last),
+            value = automationDecisionLabel(automationState.lastDecision),
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_trigger),
+            value = automationTriggerLabel(automationState.lastTrigger),
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_reason),
+            value = automationReasonLabel(automationState.reason),
+        )
+        DataRow(
+            label = stringResource(R.string.automation_physical_active),
+            value = physicalTransportLabel(automationState.physical.active),
+        )
+        DataRow(
+            label = stringResource(R.string.automation_physical_available),
+            value = automationState.physical.available
+                .map { physicalTransportLabel(it) }
+                .distinct()
+                .sorted()
+                .joinToString(", ")
+                .ifBlank { stringResource(R.string.value_unavailable) },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_physical_identity),
+            value = when {
+                automationState.matched != null ->
+                    stringResource(R.string.automation_current_match_trusted, automationState.matched.profileName)
+                automationState.physical.wifi?.hasSsid == true ->
+                    stringResource(R.string.automation_current_match_none)
+                else -> stringResource(R.string.automation_current_match_unknown)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_pause),
+            value = when (automationState.pause) {
+                AutomationPause.NONE -> stringResource(R.string.automation_pause_none)
+                AutomationPause.UNTIL_NEXT_BOOT -> stringResource(R.string.automation_pause_until_boot)
+                AutomationPause.EXPLICIT -> stringResource(R.string.automation_pause_explicit)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_override),
+            value = if (automationState.overrideActive) {
+                stringResource(R.string.automation_decision_override_active)
+            } else {
+                stringResource(R.string.value_unavailable)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_recovery),
+            value = if (automationState.recoveryPending) {
+                stringResource(R.string.automation_decision_recovery_pending)
+            } else {
+                stringResource(R.string.value_unavailable)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_stability),
+            value = if (automationState.pendingStability != null &&
+                automationState.pendingStability.target == StabilityTarget.SUSPEND
+            ) {
+                stringResource(R.string.automation_decision_stability_pending)
+            } else if (automationState.pendingStability != null) {
+                stringResource(R.string.automation_decision_stability_pending)
+            } else {
+                stringResource(R.string.value_unavailable)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_monitor),
+            value = if (automationState.requiresMonitor) {
+                stringResource(R.string.automation_decision_monitor_active)
+            } else {
+                stringResource(R.string.automation_decision_monitor_stopped)
+            },
+        )
+        DataRow(
+            label = stringResource(R.string.automation_decision_vpn_authorization),
+            value = if (automationState.vpnAuthorized) {
+                stringResource(R.string.automation_vpn_authorized)
+            } else {
+                stringResource(R.string.automation_vpn_not_authorized)
+            },
+        )
+        if (automationBlocked != null) {
+            DataRow(
+                label = stringResource(R.string.automation_listener_blocked_title),
+                value = automationBlocked,
+            )
+        }
     }
 }
 
