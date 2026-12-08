@@ -6,20 +6,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Trusted Wi-Fi reads the connected SSID/BSSID only while the user enables the
-         feature. Android 13+ uses NEARBY_WIFI_DEVICES with neverForLocation; older
-         releases require fine location for the same fields. The app never scans for
-         networks and never derives location from Wi-Fi. -->
-    <uses-permission
-        android:name="android.permission.NEARBY_WIFI_DEVICES"
-        android:usesPermissionFlags="neverForLocation"
-        tools:targetApi="33" />
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="32" />
-    <!-- Android requires coarse to be requested alongside fine on API 26-32. -->
-    <uses-permission
-        android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="32" />
+         feature. These fields are location-sensitive on every supported release:
+         WifiInfo documents them as requiring the same permission as getScanResults(),
+         which remains ACCESS_FINE_LOCATION on Android 13+ as well. NEARBY_WIFI_DEVICES
+         covers scanning/connecting and does not unlock the connected identity, so it is
+         deliberately not declared or requested. The app never scans for networks and
+         never derives location from Wi-Fi. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Coarse is requested alongside fine, matching the system location dialog. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 应用选择器需要枚举系统与无启动器应用，仅用于本机 VPN 分流。 -->
     <uses-permission
@@ -50,6 +45,12 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- Target of the VPN notification's Disconnect action. Not exported: only this
+             app's own notification can send it, and it routes through the automation
+             controller so a manual stop also pauses automation until the next boot. -->
+        <receiver
+            android:name=".automation.AutomationActionReceiver"
+            android:exported="false" />
         <service
             android:name=".automation.ConnectionAutomationService"
             android:exported="false"

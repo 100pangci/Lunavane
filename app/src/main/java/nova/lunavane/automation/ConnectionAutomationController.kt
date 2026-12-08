@@ -2,6 +2,7 @@ package nova.lunavane.automation
 
 import android.content.Context
 import android.content.Intent
+import android.net.Network
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
@@ -109,6 +110,18 @@ internal class ConnectionAutomationController(
 
     fun onVpnRuntimeChanged(running: Boolean) {
         dispatch(AutomationEvent.VpnRuntimeChanged(running))
+    }
+
+    /**
+     * The VPN service bound its socket to a different physical underlay (or lost
+     * its binding). Re-reads the snapshot so the policy sees the change; the
+     * registry itself is updated by [ConnectionAutomationRuntime.notifyUnderlayBinding].
+     */
+    fun onUnderlayBindingChanged() {
+        if (!started.get()) return
+        handler.post {
+            if (started.get()) monitor?.refresh()
+        }
     }
 
     /** Re-reads the active network identity after a permission or location change. */
@@ -392,5 +405,20 @@ internal object ConnectionAutomationRuntime {
 
     fun notifyVpnAuthorization(context: Context, authorized: Boolean) {
         ensureStarted(context).onVpnAuthorizationChanged(authorized)
+    }
+
+    /**
+     * Records the physical underlay the running session is bound to (or clears
+     * the binding). This deliberately does not create the controller: the VPN
+     * service may report its binding before any automation feature is enabled,
+     * and [UnderlayBinding] is only a registry.
+     */
+    fun notifyUnderlayBinding(network: Network?, transport: PhysicalTransport?) {
+        if (network == null || transport == null) {
+            UnderlayBinding.clear()
+        } else {
+            UnderlayBinding.update(network, transport)
+        }
+        instance?.onUnderlayBindingChanged()
     }
 }

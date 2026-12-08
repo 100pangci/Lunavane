@@ -32,6 +32,7 @@ internal class PhysicalNetworkMonitor(
     private val handler = Handler(Looper.getMainLooper())
     private val observations = LinkedHashMap<Network, Observation>()
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private val started = AtomicBoolean(false)
     private var lastSnapshot: PhysicalNetworkSnapshot? = null
 
@@ -97,6 +98,34 @@ internal class PhysicalNetworkMonitor(
                 callback = null
                 started.set(false)
                 onCallbackError("Could not register the automation network monitor: ${it.message}")
+                return
+            }
+        // Android's default network is not always the physical carrier: while this
+        // app's own VPN is the default (it is in a VPN application allowlist), the
+        // default is the VPN interface. This callback only exists to refresh the
+        // published snapshot when the default network changes; the bound physical
+        // underlay reported by the VPN service stays authoritative.
+        val defaultObserver = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                refresh()
+            }
+
+            override fun onLost(network: Network) {
+                refresh()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                refresh()
+            }
+        }
+        defaultCallback = defaultObserver
+        runCatching { connectivity.registerDefaultNetworkCallback(defaultObserver, handler) }
+            .onFailure {
+                defaultCallback = null
+                onCallbackError("Could not observe default network changes: ${it.message}")
             }
     }
 
@@ -110,10 +139,15 @@ internal class PhysicalNetworkMonitor(
         if (!started.compareAndSet(true, false)) return
         val active = callback
         callback = null
+        val default = defaultCallback
+        defaultCallback = null
         observations.clear()
         lastSnapshot = null
         if (active != null) {
             runCatching { connectivity?.unregisterNetworkCallback(active) }
+        }
+        if (default != null) {
+            runCatching { connectivity?.unregisterNetworkCallback(default) }
         }
     }
 
@@ -144,9 +178,27 @@ internal class PhysicalNetworkMonitor(
         observations.values.forEach { observation ->
             observation.transport()?.takeIf { it != PhysicalTransport.OTHER }?.let(available::add)
         }
-        val activeNetwork = runCatching { connectivity?.activeNetwork }.getOrNull()
-        val activeObservation = activeNetwork?.let(observations::get)
-        val activeTransport = activeObservation?.takeIf { it.usable }?.transport()
+        // The VPN service reports the physical network its socket is actually bound
+        // to. Prefer that over Android's default network: while Lunavane is the
+        // default (it appears in a VPN application allowlist), the default network
+        // is the VPN interface and the NOT_VPN observations contain no match, so a
+        // running session on trusted Wi-Fi would never suspend.
+        val bound = UnderlayBinding.snapshot()
+        val activeNetwork: Network?
+        val activeObservation: Observation?
+        val activeTransport: PhysicalTransport?
+        val activeUsable: Boolean
+        if (bound.network != null && bound.transport != null) {
+            activeNetwork = bound.network
+            activeObservation = observations[bound.network]
+            activeTransport = bound.transport
+            activeUsable = activeObservation?.usable == true
+        } else {
+            activeNetwork = runCatching { connectivity?.activeNetwork }.getOrNull()
+            activeObservation = activeNetwork?.let(observations::get)
+            activeTransport = activeObservation?.takeIf { it.usable }?.transport()
+            activeUsable = activeObservation?.usable == true
+        }
         val wifiRead = if (activeTransport == PhysicalTransport.WIFI) {
             client.read()
         } else {
@@ -161,7 +213,7 @@ internal class PhysicalNetworkMonitor(
         val snapshot = PhysicalNetworkSnapshot(
             available = available,
             active = activeTransport,
-            usable = activeObservation?.usable == true,
+            usable = activeUsable,
             wifi = wifi,
             activeKey = activeNetwork?.toString().orEmpty(),
             identityKnown = identityKnown,

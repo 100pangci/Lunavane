@@ -191,7 +191,7 @@ Manifest 声明的权限：
 - `FOREGROUND_SERVICE` 和 `FOREGROUND_SERVICE_SPECIAL_USE`：维持用户主动建立的 VPN 前台服务。
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - `QUERY_ALL_PACKAGES`：为应用分流设置读取完整已安装应用目录，支持系统应用、无启动器应用、包名搜索和失效条目显示；查询在后台执行，目录只用于本机策略与界面，不上传。
-- `NEARBY_WIFI_DEVICES`（`neverForLocation`，Android 13+）与 `ACCESS_FINE_LOCATION`（`maxSdkVersion="32"`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。移动数据自动连接不依赖位置权限。应用不扫描 Wi-Fi、不持续定位，也不读取或保存 Wi-Fi 密码。
+- `ACCESS_FINE_LOCATION` 与 `ACCESS_COARSE_LOCATION`（所有支持的版本，不设 `maxSdkVersion`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。这些字段在 Android 13+ 仍是位置敏感字段，需要位置权限并开启系统定位；`NEARBY_WIFI_DEVICES` 不能解锁它们，因此应用既不声明也不请求。移动数据自动连接不依赖位置权限。应用不扫描 Wi-Fi、不持续定位、不申请后台定位，也不读取或保存 Wi-Fi 密码。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
 应用不申请存储权限。系统文件选择器仅授予用户选定文件的临时读写入口；导入的 Planet/Moon 文件、文件来源名称、节点身份和 Core 状态保存在应用私有目录 `files/zerotier` 或应用私有偏好设置中。已保存网络、当前选择、启用集合、路由规则、客户端流量策略、Moon Orbit 请求与开机设置也保存在应用私有偏好设置中。`QUERY_ALL_PACKAGES` 仅用于本机应用选择和分流策略；应用目录、包名和流量策略不会上传。配置 JSON 是用户主动选择导出的文件，可能包含网络 ID、应用包名、路由、DNS、Moon 请求及来源名称；应按敏感配置妥善保管。导出文件不含身份私钥或 World 二进制。身份私钥不会写入诊断日志。诊断事件仅保留在进程内存中，最多 100 条；清除或进程退出后不再保留。应用不会静默上传配置或基础设施信息，也没有内置遥测上传流程。

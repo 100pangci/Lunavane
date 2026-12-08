@@ -688,8 +688,7 @@
     <string name="automation_delete_profile_title">Delete this trusted network?</string>
     <string name="automation_delete_profile_body">The rule will be removed. The VPN will not be started or stopped by this rule again.</string>
     <string name="automation_permission_title">Wi-Fi details need permission</string>
-    <string name="automation_permission_nearby">Android 13 and newer require the Nearby devices permission to read the connected Wi-Fi name and access point. Grant it here to use trusted Wi-Fi. The permission is only used for local matching.</string>
-    <string name="automation_permission_location">This Android version requires location permission, with system location switched on, to read the connected Wi-Fi name and access point. Lunavane does not read or store your location.</string>
+    <string name="automation_permission_location">Android requires the location permission, with system location switched on, to read the connected Wi-Fi name and access point. Lunavane does not read or store your location.</string>
     <string name="automation_permission_grant">Grant permission</string>
     <string name="automation_permission_denied">Permission was not granted. Trusted Wi-Fi matching is unavailable until it is.</string>
     <string name="automation_permission_revoked">The Wi-Fi permission is no longer granted. Existing rules are kept, but nothing is treated as trusted.</string>

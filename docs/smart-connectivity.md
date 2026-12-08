@@ -10,7 +10,9 @@
 | `automation/ConnectionAutomationPolicy.kt` | 纯状态机：事件 → 决策，时间由调用方提供，可在 JVM 上完全测试 |
 | `automation/ConnectionAutomationController.kt` | 唯一串行入口：主线程队列、稳定性计时、执行决策、进程级单例 `ConnectionAutomationRuntime` |
 | `automation/ConnectionAutomationStore.kt` | 设置与规则的持久化；运行时状态（暂停/挂起/覆盖）单独存储，从不进入导出 |
-| `automation/PhysicalNetworkMonitor.kt` | 唯一的 `ConnectivityManager` 物理网络监听器，仅 `NET_CAPABILITY_NOT_VPN` |
+| `automation/PhysicalNetworkMonitor.kt` | 唯一的 `ConnectivityManager` 物理网络监听器，仅 `NET_CAPABILITY_NOT_VPN`；活动传输优先取 VPN 服务实际绑定的物理底网（`UnderlayBinding`），并观察默认网络变化刷新快照 |
+| `automation/UnderlayBinding.kt` | 进程级注册表：VPN 服务绑定的物理 `Network` 与其传输类型；真实终止时清空，内部重启期间保留 |
+| `automation/AutomationActionReceiver.kt` | VPN 通知“断开”动作的接收器（不导出），统一路由到 `manualDisconnect()` |
 | `automation/WifiIdentityReader.kt` | 权限矩阵下的 SSID/BSSID 读取，未知/掩码一律视为未知 |
 | `automation/ConnectionAutomationService.kt` | `specialUse` 前台服务，保持监听器所在进程存活，不持有 Core/TUN/UDP |
 | `automation/ConnectionAutomationTileService.kt` | 快捷设置磁贴，复用同一控制器 |
@@ -70,9 +72,24 @@
 
 在可信网络上手动连接会产生绑定该规则的临时覆盖：会话保持，直到用户断开或物理网络变化；同一可信网络的 AP 漫游不结束覆盖。
 
+### 权限矩阵
+
+| 条件 | 结果 |
+| --- | --- |
+| 任意支持的版本（API 26+），无 `ACCESS_FINE_LOCATION` | `WifiIdentityRead.Blocked(FINE_LOCATION)`；身份视为未知，永不匹配 |
+| 有 `ACCESS_FINE_LOCATION`，系统定位关闭 | `Blocked(FINE_LOCATION)`；UI 提示打开定位设置 |
+| 有 `ACCESS_FINE_LOCATION`，定位开启 | 读取 `WifiInfo#getSSID/getBSSID`；掩码/`UNKNOWN_SSID` 归一化为未知 |
+
+SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文档说明它们需要与 `WifiManager.getScanResults()` 相同的权限，而 `getScanResults()` 在 Android 13+ 仍要求 `ACCESS_FINE_LOCATION`。`NEARBY_WIFI_DEVICES`（无论是否带 `neverForLocation`）只覆盖扫描/连接与 Aware/P2P，不能解锁已连接身份，因此应用既不声明也不请求它；Manifest 中 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 不设 `maxSdkVersion`，两者共用同一系统位置对话框一起请求。不申请 `ACCESS_BACKGROUND_LOCATION`：读取发生在功能开启且自动化前台服务运行期间，平台按前台定位处理；厂商 ROM 若在锁屏后仍隐藏身份，结果为未知、永不匹配，不会误断。
+
+### 物理底网来源
+
+自动化判断“活动传输”时**不**使用 `ConnectivityManager.activeNetwork` 作为首选：当 Lunavane 位于 VPN 应用允许列表、自身就是默认网络时，默认网络是 VPN 接口，`NOT_VPN` 观测里没有匹配项，可信 Wi-Fi 将永远无法触发暂停。VPN 服务在每个 UDP socket 绑定/安装成功后通过 `ConnectionAutomationRuntime.notifyUnderlayBinding()` 写入实际绑定的物理 `Network` 与传输（`UnderlayBinding`）；监听器优先使用该绑定，绑定不存在时回退到默认网络观测。监听器另注册 `registerDefaultNetworkCallback`，在默认网络变化时刷新快照。绑定只在**真实终止**（含失败的重启）时清空；内部重启（底网切换、更换 Planet）保留原绑定，避免监听器报告瞬时断档而清除手动覆盖或让可信规则短暂失配。
+
 ## 5. 手动优先级
 
 - 手动断开最高：立即停止会话、记录本次开机的手动断开、清除/暂停自动恢复意图，并持久化；后续网络变化不会立即重连。
+- 所有手动断开入口语义一致：首页按钮、VPN 通知的“断开”动作、快捷磁贴都进入 `ConnectionAutomationController.manualDisconnect()`。通知动作经不导出的 `AutomationActionReceiver` 广播到达控制器，绝不直接向 VPN 服务发送停止 Intent——否则会话虽已停止，移动数据自动连接仍处于就绪状态，可能立刻把 VPN 重新拉起。
 - 提供暂停自动化/恢复自动化控件（`AutomationPause.EXPLICIT`，跨重启有效，直到用户恢复）。
 - 可信网络上的手动连接是临时覆盖。
 - 回跨重启契约：`UNTIL_NEXT_BOOT` 与 `EXPLICIT` 的暂停都持久化；前者在下次开机被策略与存储双重解除（存储记录暂停所属 boot id，即使开机接收器未运行也不会永久残留），后者直到用户恢复。
@@ -84,6 +101,7 @@
 - 过期回调由 token 门控：`StabilityElapsed` 只有在 token 匹配当前窗口时才生效；`TransitionTimedOut`/`CommandFailed` 只清理对应过渡。
 - 启动/停止不并发：命令在途时决策为 `NONE`；25 s 过渡超时后按启动失败退避（`failedStartKey` 按物理环境键控），失败后同一环境不会循环重试，换网后自动解除。
 - 进入可信暂停时会取消不必要的恢复意图消费；底网切换仍由 VPN 服务完整重建 Core/TUN/UDP（既有行为，不因本阶段改变）。
+- 内部重启（底网切换、更换 Planet）期间的完整停止**不**向自动化报告 `VpnRuntimeChanged(false)`：旧 Core 停止后同一服务立即启动后继会话并保持前台。只有真实终止（用户/自动化停止、系统撤销、启动失败）才报告运行时停止；`completeStop` 同时校验停止代际，过期清理任务不会覆盖新会话的状态，也不会向控制器发出停止通知。
 
 ## 7. 后台生命周期
 

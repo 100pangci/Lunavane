@@ -68,12 +68,14 @@ internal fun TrustedWifiSettingsScreen(
     profiles: List<TrustedWifiProfile>,
     trustedWifiEnabled: Boolean,
     wifiPermissionDenied: Boolean,
+    wifiLocationOff: Boolean,
     permissionRequirement: nova.lunavane.automation.WifiPermissionRequirement?,
     onSetTrustedWifiEnabled: (Boolean) -> Unit,
     onSaveProfile: (TrustedWifiProfile) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onSetProfileEnabled: (String, Boolean) -> Unit,
     onRequestWifiPermission: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
     onRefreshWifiIdentity: () -> Unit,
 ) {
     var editor by remember { mutableStateOf<WifiEditorState?>(null) }
@@ -93,24 +95,37 @@ internal fun TrustedWifiSettingsScreen(
             SectionCard(title = stringResource(R.string.automation_current_wifi_title)) {
                 when {
                     !active || identity?.hasSsid != true -> {
-                        if (wifiPermissionDenied) {
-                            Text(
-                                text = wifiPermissionLabel(
-                                    permissionRequirement
-                                        ?: nova.lunavane.automation.WifiPermissionRequirement.NONE,
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Button(onClick = onRequestWifiPermission) {
-                                Text(stringResource(R.string.automation_permission_grant))
+                        when {
+                            wifiPermissionDenied -> {
+                                Text(
+                                    text = wifiPermissionLabel(
+                                        permissionRequirement
+                                            ?: nova.lunavane.automation.WifiPermissionRequirement.NONE,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(onClick = onRequestWifiPermission) {
+                                    Text(stringResource(R.string.automation_permission_grant))
+                                }
                             }
-                        } else {
-                            Text(
-                                text = stringResource(R.string.automation_current_wifi_unknown),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            wifiLocationOff -> {
+                                Text(
+                                    text = stringResource(R.string.automation_location_off),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(onClick = onOpenLocationSettings) {
+                                    Text(stringResource(R.string.automation_open_location_settings))
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = stringResource(R.string.automation_current_wifi_unknown),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     else -> {

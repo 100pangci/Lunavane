@@ -678,8 +678,7 @@
     <string name="automation_delete_profile_title">删除此可信网络？</string>
     <string name="automation_delete_profile_body">规则将被移除，之后不会再由它启动或停止 VPN。</string>
     <string name="automation_permission_title">读取 Wi-Fi 信息需要权限</string>
-    <string name="automation_permission_nearby">Android 13 及更新版本需要“附近的设备”权限才能读取当前 Wi-Fi 名称和接入点。在此授权后即可使用可信 Wi-Fi。该权限只用于本机匹配。</string>
-    <string name="automation_permission_location">此 Android 版本需要位置权限并开启系统定位，才能读取当前 Wi-Fi 名称和接入点。Lunavane 不读取也不保存你的位置。</string>
+    <string name="automation_permission_location">Android 需要位置权限并开启系统定位，才能读取当前 Wi-Fi 名称和接入点。Lunavane 不读取也不保存你的位置。</string>
     <string name="automation_permission_grant">授予权限</string>
     <string name="automation_permission_denied">未授予权限。在授权之前，可信 Wi-Fi 匹配不可用。</string>
     <string name="automation_permission_revoked">Wi-Fi 权限已被撤销。已有规则会保留，但不会再被视为可信网络。</string>

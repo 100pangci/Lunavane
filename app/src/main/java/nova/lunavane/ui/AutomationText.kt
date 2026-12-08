@@ -93,7 +93,8 @@ internal fun physicalTransportLabel(transport: PhysicalTransport?): String = str
 @Composable
 internal fun wifiPermissionLabel(requirement: WifiPermissionRequirement): String = stringResource(
     when (requirement) {
-        WifiPermissionRequirement.NEARBY_WIFI_DEVICES -> R.string.automation_permission_nearby
+        // SSID/BSSID are location-sensitive on every supported release, Android 13+
+        // included; NEARBY_WIFI_DEVICES does not unlock them.
         WifiPermissionRequirement.FINE_LOCATION -> R.string.automation_permission_location
         WifiPermissionRequirement.NONE -> R.string.automation_permission_denied
     },

@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -24,10 +23,20 @@ internal sealed interface WifiIdentityRead {
 }
 
 internal enum class WifiPermissionRequirement {
-    /** Android 13+: NEARBY_WIFI_DEVICES (with neverForLocation). */
-    NEARBY_WIFI_DEVICES,
-
-    /** Android 12 and lower: ACCESS_FINE_LOCATION was required for SSID/BSSID. */
+    /**
+     * `ACCESS_FINE_LOCATION`, with system location switched on, on every supported
+     * Android release.
+     *
+     * The connected access point's SSID/BSSID are location-sensitive fields: the
+     * platform documents them as requiring "the same permissions as
+     * `WifiManager.getScanResults()`", and `getScanResults()` still requires
+     * `ACCESS_FINE_LOCATION` on API 33+. `NEARBY_WIFI_DEVICES` is the runtime
+     * permission for scanning/connecting and Wi-Fi Aware/P2P APIs; with it alone
+     * `getSSID()` returns `UNKNOWN_SSID` and `getBSSID()` returns
+     * `02:00:00:00:00:00`. This app only reads the connected network, so it asks
+     * for fine location (and coarse alongside it) and never declares or requests
+     * the nearby-devices permission.
+     */
     FINE_LOCATION,
 
     /** Wi-Fi itself is off or the platform withholds the connection information. */
@@ -38,34 +47,26 @@ internal enum class WifiPermissionRequirement {
  * Reads the SSID/BSSID of the current Wi-Fi connection without scanning.
  *
  * Permission matrix (checked against the platform reference):
- * - API 33+ (`targetSdk` 33+): `NEARBY_WIFI_DEVICES` with
- *   `usesPermissionFlags="neverForLocation"` is sufficient for
- *   `WifiInfo#getSSID/getBSSID`.
- * - API 26–32: `ACCESS_FINE_LOCATION` plus system location enabled is required;
- *   without it Android returns `UNKNOWN_SSID` and the masked BSSID.
- * `ACCESS_BACKGROUND_LOCATION` is never needed because identity is only read while
- * the user has enabled the feature and the automation listener runs in the
- * foreground-service/activity lifetime, not as a background location request.
+ * - API 26+ (all supported releases): `ACCESS_FINE_LOCATION` plus system location
+ *   enabled is required for `WifiInfo#getSSID/getBSSID`. Android 13+ still gates
+ *   these location-sensitive fields on location permission and location state.
+ * - `ACCESS_COARSE_LOCATION` is requested together with fine because the platform
+ *   offers a single precise/approximate location dialog on API 26–32.
+ * - `ACCESS_BACKGROUND_LOCATION` is never requested. The identity is read while
+ *   the user has enabled the feature and the automation foreground service is
+ *   running, which the platform treats as foreground location access even with
+ *   the screen off. If a vendor build still withholds the identity in the
+ *   background, the result is "unknown", never trusted.
  */
 internal object WifiIdentityReader {
-    fun requiredPermission(): String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.NEARBY_WIFI_DEVICES
-    } else {
-        Manifest.permission.ACCESS_FINE_LOCATION
-    }
+    fun requiredPermission(): String = Manifest.permission.ACCESS_FINE_LOCATION
 
     fun requiredRequirement(): WifiPermissionRequirement =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            WifiPermissionRequirement.NEARBY_WIFI_DEVICES
-        } else {
-            WifiPermissionRequirement.FINE_LOCATION
-        }
+        WifiPermissionRequirement.FINE_LOCATION
 
-    fun hasPermission(context: Context): Boolean {
-        val permission = requiredPermission() ?: return true
-        return ContextCompat.checkSelfPermission(context, permission) ==
+    fun hasPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
-    }
 
     fun locationEnabled(context: Context): Boolean = runCatching {
         Settings.Secure.getInt(
@@ -74,6 +75,12 @@ internal object WifiIdentityReader {
             Settings.Secure.LOCATION_MODE_OFF,
         ) != Settings.Secure.LOCATION_MODE_OFF
     }.getOrDefault(true)
+
+    /** Permissions to request at runtime; both share the system location dialog. */
+    fun permissions(): List<String> = listOf(
+        Manifest.permission.ACCESS_FINE_LOCATION,
+        Manifest.permission.ACCESS_COARSE_LOCATION,
+    )
 
     /**
      * Reads the currently connected access point. Call on any thread; it only
@@ -86,14 +93,14 @@ internal object WifiIdentityReader {
         val enabled = runCatching { wifiManager.isWifiEnabled }.getOrDefault(true)
         if (!enabled) return WifiIdentityRead.Unavailable
 
-        // On API 33+ identity fields need the nearby permission; on older releases
-        // they need fine location and location switched on. Checking first lets the
-        // UI explain the exact requirement instead of showing an "unknown SSID".
+        // SSID/BSSID are location-sensitive on every supported release: the platform
+        // redacts them without fine location and system location switched on. Checking
+        // first lets the UI explain the exact requirement instead of an "unknown SSID".
         if (!hasPermission(context)) {
             return WifiIdentityRead.Blocked(requiredRequirement())
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && !locationEnabled(context)) {
-            return WifiIdentityRead.Blocked(WifiPermissionRequirement.FINE_LOCATION)
+        if (!locationEnabled(context)) {
+            return WifiIdentityRead.Blocked(requiredRequirement())
         }
         val info = runCatching { wifiManager.connectionInfo }.getOrNull()
             ?: return WifiIdentityRead.Unavailable
@@ -105,7 +112,7 @@ internal object WifiIdentityReader {
             WifiIdentityRead.Known(identity)
         } else {
             // The platform withheld the SSID even though we hold the permission
-            // (vendor restriction, location off on an OEM build, or not yet set up).
+            // (vendor restriction or an OEM-specific background restriction).
             WifiIdentityRead.Blocked(requiredRequirement())
         }
     }

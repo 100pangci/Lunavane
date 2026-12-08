@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private val automationState = MutableStateFlow(AutomationState())
     private val automationBlocked = MutableStateFlow<String?>(null)
     private val wifiPermissionDenied = MutableStateFlow(false)
+    private val wifiLocationOff = MutableStateFlow(false)
     private val bootNotice = MutableStateFlow<BootStartupNotice?>(null)
     private val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private val markedUsedNetworkIds = mutableSetOf<String>()
@@ -179,6 +180,7 @@ class MainActivity : ComponentActivity() {
                     val infrastructureState by infrastructure.collectAsState()
                     val automationSettingsState by automationSnapshot.collectAsState()
                     val wifiDeniedState by wifiPermissionDenied.collectAsState()
+                    val wifiLocationOffState by wifiLocationOff.collectAsState()
                     val automationController = remember {
                         ConnectionAutomationRuntime.ensureStarted(this@MainActivity)
                     }
@@ -301,6 +303,7 @@ class MainActivity : ComponentActivity() {
                         automationState = automationRuntime,
                         automationBlocked = automationBlockedState,
                         wifiPermissionDenied = wifiDeniedState,
+                        wifiLocationOff = wifiLocationOffState,
                         infrastructure = infrastructureState,
                         infrastructureMessage = state.infrastructureMessage,
                         onThemeModeChange = ::setThemeMode,
@@ -315,6 +318,7 @@ class MainActivity : ComponentActivity() {
                         onPauseAutomation = ::pauseAutomation,
                         onResumeAutomation = ::resumeAutomation,
                         onRequestWifiPermission = ::requestWifiPermission,
+                        onOpenLocationSettings = ::openLocationSettings,
                         onRefreshWifiIdentity = ::refreshWifiIdentity,
                         onDismissBootNotice = ::dismissBootNotice,
                         onImportPlanet = ::launchPlanetImport,
@@ -362,6 +366,10 @@ class MainActivity : ComponentActivity() {
         bootNotice.value = BootStartupStore.pendingNotice(this)
         infrastructure.value = WorldInfrastructureStore.snapshot(this)
         trafficRouting.value = TrafficRoutingStore.load(this).config
+        // Location permission or the system location switch may have changed while the
+        // user was in system settings; re-evaluate before showing the trusted-Wi-Fi page.
+        updateWifiPermissionState()
+        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
         loadInstalledApplications()
     }
 
@@ -692,13 +700,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Grants the permission Android needs to read the connected Wi-Fi identity.
-     * It is requested only when the user turns trusted Wi-Fi on, never at startup,
-     * and mobile-data auto-connect never depends on it.
+     * Grants the location permissions Android needs to read the connected Wi-Fi
+     * identity. Requested only when the user turns trusted Wi-Fi on, never at
+     * startup; mobile-data auto-connect never depends on it.
      */
     private val wifiIdentityPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
         DiagnosticLog.append(
             if (granted) {
                 "Wi-Fi identity permission granted"
@@ -707,6 +716,9 @@ class MainActivity : ComponentActivity() {
             },
         )
         updateWifiPermissionState()
+        if (granted && !WifiIdentityReader.locationEnabled(this)) {
+            openLocationSettings()
+        }
         ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
     }
 
@@ -1055,10 +1067,7 @@ class MainActivity : ComponentActivity() {
         }
         DiagnosticLog.append("Trusted Wi-Fi ${if (enabled) "enabled" else "disabled"}")
         // Ask for the identity permission only when the feature is turned on.
-        if (enabled && WifiIdentityReader.requiredPermission()?.let {
-                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-            } == true
-        ) {
+        if (enabled && !WifiIdentityReader.hasPermission(this)) {
             requestWifiPermission()
         }
     }
@@ -1098,18 +1107,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestWifiPermission() {
-        val permission = WifiIdentityReader.requiredPermission()
-        if (permission == null) {
-            DiagnosticLog.append("This Android version needs no Wi-Fi identity permission")
-            return
+        val permissions = WifiIdentityReader.permissions()
+        val missing = permissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        val granted = ContextCompat.checkSelfPermission(this, permission) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
-                !WifiIdentityReader.locationEnabled(this)
-            ) {
-                // On API 26–32 the platform hides SSID/BSSID until location is on.
+        if (missing.isEmpty()) {
+            if (!WifiIdentityReader.locationEnabled(this)) {
+                // SSID/BSSID stay redacted until system location is switched on.
                 openLocationSettings()
             } else {
                 ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
@@ -1117,7 +1121,7 @@ class MainActivity : ComponentActivity() {
             updateWifiPermissionState()
             return
         }
-        runCatching { wifiIdentityPermission.launch(permission) }.onFailure {
+        runCatching { wifiIdentityPermission.launch(missing.toTypedArray()) }.onFailure {
             DiagnosticLog.append("Could not request the Wi-Fi identity permission: ${it.message}")
             updateWifiPermissionState()
         }
@@ -1141,11 +1145,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateWifiPermissionState() {
-        val requirement = WifiIdentityReader.requiredPermission()
         val enabled = automationSnapshot.value.settings.trustedWifiEnabled
-        wifiPermissionDenied.value = enabled &&
-            requirement != null &&
-            ContextCompat.checkSelfPermission(this, requirement) != PackageManager.PERMISSION_GRANTED
+        val hasPermission = WifiIdentityReader.hasPermission(this)
+        wifiPermissionDenied.value = enabled && !hasPermission
+        wifiLocationOff.value = enabled && hasPermission && !WifiIdentityReader.locationEnabled(this)
     }
 
     private fun currentClientConfiguration(
