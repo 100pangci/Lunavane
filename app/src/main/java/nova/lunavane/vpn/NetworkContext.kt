@@ -57,15 +57,7 @@ internal fun effectiveExcludedTunPrefixes(
     if (supportsSystemRouteExclusions) return specification.excludeRoutes.distinct()
 
     return specification.excludedPrefixes.flatMap { excluded ->
-        specification.routes.mapNotNull { route ->
-            if (!route.overlaps(excluded)) {
-                null
-            } else if (route.contains(excluded.address)) {
-                excluded
-            } else {
-                route.takeIf { excluded.contains(it.address) }
-            }
-        }
+        specification.routes.mapNotNull { route -> clippedExclusion(excluded, route) }
     }.distinct().sortedWith(
         compareBy<IpPrefix>({ it.version }, { it.prefixLength }, { it.address.toString() }),
     )

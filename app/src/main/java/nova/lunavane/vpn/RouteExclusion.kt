@@ -8,6 +8,22 @@ internal sealed interface CidrDifferenceResult {
 }
 
 /**
+ * 排除前缀与 VPN 路由的实际交集。
+ *
+ * 两个 canonical 前缀重叠时必然相互包含，交集就是更具体（更长）的那个。不能只比较起始
+ * 地址：排除 `10.1.0.0/16`、路由 `10.1.0.0/24` 时起始地址相同，`route.contains(excluded.address)`
+ * 会把更宽的 `/16` 当成交集，Android 最长前缀匹配仍会把 `/24` 送进 TUN 后丢弃，形成黑洞。
+ *
+ * 返回 null 表示两者不重叠，该路由不受此排除影响。
+ */
+internal fun clippedExclusion(excluded: IpPrefix, route: IpPrefix): IpPrefix? =
+    when {
+        !route.overlaps(excluded) -> null
+        route.prefixLength >= excluded.prefixLength -> route
+        else -> excluded
+    }
+
+/**
  * 计算一个 VPN 前缀减去排除前缀后的最小 CIDR 集合。
  *
  * 仅返回原始前缀的子集，不会生成更宽的前缀。结果数量超过上限时整体失败，调用方

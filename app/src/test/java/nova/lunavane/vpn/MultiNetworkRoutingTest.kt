@@ -1128,6 +1128,68 @@ class MultiNetworkRoutingTest {
     }
 
     @Test
+    fun automaticDnsIgnoresExcludedCandidateBeforeDecidingAmbiguity() {
+        // Two managed DNS profiles would normally be ambiguous. One of them is bypassed by the
+        // user's exclusion set, so it must drop out before disambiguation: the remaining profile
+        // is selected instead of "two candidates -> install neither".
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("10.0.0.0", 24)),
+            dnsServers = listOf("10.0.0.53"),
+            dnsDomain = "a.internal",
+        )
+        val b = config(
+            networkB,
+            addresses = listOf(AddressConfig("10.1.0.2", 24)),
+            routes = listOf(RouteConfig("10.1.0.0", 24)),
+            dnsServers = listOf("10.1.0.53"),
+            dnsDomain = "b.internal",
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a, b),
+            traffic = TrafficRoutingConfig(
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.1.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(id(networkA), plan.dns.networkId)
+        assertEquals(listOf(ip("10.0.0.53")), plan.tun.dnsServers)
+        assertEquals(listOf(id(networkA)), plan.dns.candidates)
+        assertTrue(plan.conflicts.any {
+            it.description == RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY
+        })
+    }
+
+    @Test
+    fun explicitDnsRuleStillSelectsAnExcludedProfileAndDisablesIt() {
+        // An explicit rule naming the only profile is kept as the selection so applyDnsExclusions
+        // can disable the profile and report the exclusion; it must not silently fall through to
+        // "no profile" without an explanation.
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("10.0.0.0", 24)),
+            dnsServers = listOf("10.0.0.53"),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            rules = mapOf(MultiNetworkRouteRules.DNS_KEY to id(networkA)),
+            traffic = TrafficRoutingConfig(
+                exclusions = RouteExclusionConfig(cidrs = setOf("10.0.0.0/24")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        assertTrue(plan.dns.disabled)
+        assertTrue(plan.tun.dnsServers.isEmpty())
+        assertTrue(plan.conflicts.any {
+            it.description == RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY
+        })
+    }
+
+    @Test
     fun systemNetworkDnsIsNotDroppedWhenItIsExcluded() {
         val a = config(
             networkA,
@@ -1197,6 +1259,66 @@ class MultiNetworkRoutingTest {
         )
 
         assertTrue(plan.tun.excludeRoutes.contains(prefix("10.0.0.0/24")))
+    }
+
+    @Test
+    fun sameStartAddressExclusionUsesTheMoreSpecificPrefixIpv4() {
+        // Excluded 10.1.0.0/16 and VPN route 10.1.0.0/24 share a start address. Clipping by
+        // "route contains the excluded start address" would emit the wider /16, Android's
+        // longest-prefix match would still pick the /24 route, and the dispatcher would drop the
+        // packet: a black hole. The intersection is the /24, so that is what must be excluded.
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("10.0.0.2", 24)),
+            routes = listOf(RouteConfig("10.1.0.0", 24, "10.0.0.1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(exclusions = RouteExclusionConfig(cidrs = setOf("10.1.0.0/16"))),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(listOf(prefix("10.1.0.0/24")), plan.tun.excludeRoutes)
+        assertTrue(plan.tun.excludeRoutes.none { it.prefixLength < 24 })
+    }
+
+    @Test
+    fun sameStartAddressExclusionUsesTheMoreSpecificPrefixIpv6() {
+        val a = config(
+            networkA,
+            addresses = listOf(AddressConfig("fd00::2", 64)),
+            routes = listOf(RouteConfig("fd00:1::", 64, "fd00::1")),
+        )
+        val plan = MultiNetworkRouting.build(
+            configs = listOf(a),
+            traffic = TrafficRoutingConfig(
+                exclusions = RouteExclusionConfig(cidrs = setOf("fd00:1::/48")),
+            ),
+            supportsRouteExclusion = true,
+        )
+
+        assertEquals(listOf(prefix("fd00:1::/64")), plan.tun.excludeRoutes)
+        assertTrue(plan.tun.excludeRoutes.none { it.prefixLength < 64 })
+    }
+
+    @Test
+    fun clippedExclusionIntersectsSameStartAddressPrefixes() {
+        assertEquals(prefix("10.1.0.0/24"), clippedExclusion(
+            excluded = prefix("10.1.0.0/16"),
+            route = prefix("10.1.0.0/24"),
+        ))
+        assertEquals(prefix("10.1.0.0/24"), clippedExclusion(
+            excluded = prefix("10.1.0.0/24"),
+            route = prefix("10.1.0.0/16"),
+        ))
+        assertEquals(prefix("fd00:1::/64"), clippedExclusion(
+            excluded = prefix("fd00:1::/48"),
+            route = prefix("fd00:1::/64"),
+        ))
+        assertNull(clippedExclusion(
+            excluded = prefix("192.168.0.0/16"),
+            route = prefix("10.0.0.0/8"),
+        ))
     }
 
     @Test

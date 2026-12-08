@@ -193,6 +193,15 @@ internal object MultiNetworkRouting {
         // merged value; if that crosses the IPv6 floor, suppress IPv6 instead of raising the TUN.
         val ipv6Suppressed = hasIpv6 && minimumMtu < IPV6_MIN_MTU
 
+        // Policy exclusions are known before DNS selection: they depend only on the user's
+        // explicit CIDRs and the current physical LAN, never on the selected resolver. Resolve
+        // them first so a managed DNS profile whose servers the final route set bypasses is not
+        // counted as a usable candidate during disambiguation.
+        val policyExclusions = resolvePolicyExclusions(
+            configured = traffic.exclusions,
+            physicalLanPrefixes = physicalLanPrefixes,
+            conflicts = conflicts,
+        )
         val managedDns = resolveDns(
             prepared = prepared,
             appliedByNetwork = appliedByNetwork,
@@ -200,6 +209,7 @@ internal object MultiNetworkRouting {
             rules = normalizedRules,
             conflicts = conflicts,
             ipv6Suppressed = ipv6Suppressed,
+            policyExclusions = policyExclusions,
         )
         val dns = if (traffic.dns.mode == DnsPolicyMode.CUSTOM &&
             traffic.dns.customTransport == CustomDnsTransport.SYSTEM_NETWORK
@@ -249,6 +259,7 @@ internal object MultiNetworkRouting {
             physicalLanPrefixes = physicalLanPrefixes,
             dns = dns,
             conflicts = conflicts,
+            preResolved = policyExclusions,
         )
         // Reachability was decided against the VPN route table only. A VPN-transported DNS server
         // that the final exclusion set also bypasses can never be answered through the tunnel, so it
@@ -266,13 +277,7 @@ internal object MultiNetworkRouting {
         // the system exclusion path and the packet dispatcher describe the same effective coverage.
         val systemExclusions = if (supportsRouteExclusion) {
             relevantExclusions.flatMap { excluded ->
-                tunRoutes.mapNotNull { route ->
-                    when {
-                        route.contains(excluded.address) -> excluded
-                        excluded.contains(route.address) -> route
-                        else -> null
-                    }
-                }
+                tunRoutes.mapNotNull { route -> clippedExclusion(excluded, route) }
             }.distinct()
         } else {
             emptyList()
@@ -717,10 +722,13 @@ internal object MultiNetworkRouting {
         return dns.copy(servers = emptyList(), disabled = true)
     }
 
-    private fun resolveExclusions(
+    /**
+     * Explicit route exclusions (user CIDRs plus the current physical LAN). These are known
+     * before DNS selection; SYSTEM_NETWORK DNS servers are appended later by [resolveExclusions].
+     */
+    private fun resolvePolicyExclusions(
         configured: RouteExclusionConfig,
         physicalLanPrefixes: List<IpPrefix>,
-        dns: DnsSelection,
         conflicts: MutableList<RoutingConflict>,
     ): List<IpPrefix> {
         val prefixes = mutableListOf<IpPrefix>()
@@ -753,6 +761,21 @@ internal object MultiNetworkRouting {
                 prefixes += physicalLanPrefixes
             }
         }
+        return prefixes.distinct()
+    }
+
+    private fun resolveExclusions(
+        configured: RouteExclusionConfig,
+        physicalLanPrefixes: List<IpPrefix>,
+        dns: DnsSelection,
+        conflicts: MutableList<RoutingConflict>,
+        preResolved: List<IpPrefix>? = null,
+    ): List<IpPrefix> {
+        val prefixes = (preResolved ?: resolvePolicyExclusions(
+            configured = configured,
+            physicalLanPrefixes = physicalLanPrefixes,
+            conflicts = conflicts,
+        )).toMutableList()
         if (dns.mode == DnsPolicyMode.CUSTOM && dns.transport == CustomDnsTransport.SYSTEM_NETWORK) {
             prefixes += dns.servers.map { IpPrefix.of(it, it.bitLength) ?: error("Validated DNS address") }
         }
@@ -1184,6 +1207,7 @@ internal object MultiNetworkRouting {
         rules: Map<String, String>,
         conflicts: MutableList<RoutingConflict>,
         ipv6Suppressed: Boolean,
+        policyExclusions: List<IpPrefix>,
     ): DnsSelection {
         for (network in prepared) {
             for (server in network.dnsServers) {
@@ -1205,7 +1229,11 @@ internal object MultiNetworkRouting {
             }
         }
 
-        val candidates = prepared
+        // A profile is route-reachable when every one of its servers has an installed,
+        // same-owner route. Reachability alone is not enough: the final exclusion set can
+        // bypass a whole profile, and such a profile must not count as a candidate while
+        // automatic selection is deciding between several. Filter first, disambiguate after.
+        val routeReachable = prepared
             .filter { network ->
                 network.dnsServers.isNotEmpty() &&
                     network.dnsServers.all { server ->
@@ -1220,6 +1248,26 @@ internal object MultiNetworkRouting {
             }
             .map(PreparedNetwork::networkId)
             .sorted()
+        val reachableById = prepared.associateBy(PreparedNetwork::networkId)
+        val candidates = routeReachable.filter { networkId ->
+            reachableById.getValue(networkId).dnsServers.none { server ->
+                policyExclusions.any { excluded -> excluded.contains(server) }
+            }
+        }
+        // Profiles whose routes exist but whose servers the exclusions bypass are reported here
+        // so the user sees why automatic selection ignored them.
+        routeReachable.filterNot(candidates::contains).forEach { networkId ->
+            val blocked = reachableById.getValue(networkId).dnsServers
+                .first { server -> policyExclusions.any { it.contains(server) } }
+            conflicts += conflict(
+                key = "dns:excluded:$blocked",
+                kind = RoutingConflictKind.DNS_CONFLICT,
+                prefixLabel = "DNS $blocked",
+                networkIds = listOf(networkId),
+                description = RoutingConflictDescription.DNS_EXCLUDED_BY_LOCAL_POLICY,
+                descriptionArguments = listOf(blocked.toString()),
+            )
+        }
         val dnsNetworkIds = prepared
             .filter { it.dnsServers.isNotEmpty() }
             .map(PreparedNetwork::networkId)
@@ -1235,7 +1283,10 @@ internal object MultiNetworkRouting {
             if (hasRule) {
                 when {
                     ruleValue.isEmpty() -> disabled = true
-                    ruleValue in candidates -> selected = ruleValue
+                    // An explicit selection may name a profile that the exclusion set bypasses:
+                    // applyDnsExclusions() then disables it and reports the exclusion conflict,
+                    // which is more informative than dropping the rule silently.
+                    ruleValue in routeReachable -> selected = ruleValue
                     else -> unresolved = true
                 }
             } else if (candidates.size == 1) {
