@@ -174,6 +174,9 @@ class ZeroTierVpnService : VpnService() {
     @Volatile private var targets = NetworkTargets()
     // Changed under lifecycleLock. Includes member/config changes and policy changes.
     private var routingRevision = 0L
+    // Last physical LAN prefix set used for exclusions; a change forces a TUN replan even when
+    // the active underlay candidate is unchanged (secondary interface appeared or disappeared).
+    private var lastPhysicalLanPrefixes: List<IpPrefix>? = null
     private var scheduledTunSession: Long? = null
     private val coreHandle = CoreHandleSlot()
     @Volatile private var appliedTun: AppliedTun? = null
@@ -1464,7 +1467,41 @@ class ZeroTierVpnService : VpnService() {
                 cancelPendingNetworkSwitchReconnect()
             }
         }
+        // Physical LAN prefixes feed the exclusion set even when the underlay candidate did not
+        // change (a secondary Wi-Fi/Ethernet interface appearing or disappearing). Without this,
+        // "exclude physical LAN" keeps stale exclusions until some unrelated event republishes.
+        refreshPhysicalLanExclusions(session, handle)
         recovery.updateCandidate(candidateKey, candidate)
+    }
+
+    /**
+     * Replans the TUN when the set of physical LAN prefixes used for exclusions changed.
+     *
+     * The comparison is done on the exact normalized prefix set, not on the active underlay, so
+     * a secondary LAN coming or going counts. Bumping the routing revision makes the debounced
+     * TUN update recompute with the new exclusions; no Core restart is involved.
+     */
+    private fun refreshPhysicalLanExclusions(session: Long, handle: Long) {
+        if (!isCurrentCore(session, handle)) return
+        val excludePhysicalLan = synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle)) return
+            targets.trafficRouting.exclusions.excludePhysicalLan
+        }
+        // The prefix set only matters while the user asked to exclude the physical LAN.
+        if (!excludePhysicalLan) return
+        val current = currentPhysicalLanPrefixes()
+        val changed = synchronized(lifecycleLock) {
+            if (!isCurrentCore(session, handle)) return
+            // allNetworks() ordering is not guaranteed; compare the prefix sets.
+            if (lastPhysicalLanPrefixes?.toSet() == current.toSet()) {
+                false
+            } else {
+                lastPhysicalLanPrefixes = current
+                routingRevision++
+                true
+            }
+        }
+        if (changed) scheduleTunUpdate(session, handle)
     }
 
     private fun currentNetworkCandidate(
@@ -1860,11 +1897,13 @@ class ZeroTierVpnService : VpnService() {
             packageSnapshot,
             packageName,
         )
+        val physicalLanPrefixes = currentPhysicalLanPrefixes()
+        synchronized(lifecycleLock) { lastPhysicalLanPrefixes = physicalLanPrefixes }
         val plan = MultiNetworkRouting.build(
             configs = inputs.ports.values.map { it.config },
             rules = inputs.desired.routeRules,
             traffic = inputs.desired.trafficRouting,
-            physicalLanPrefixes = currentPhysicalLanPrefixes(),
+            physicalLanPrefixes = physicalLanPrefixes,
             supportsRouteExclusion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
             applicationRouting = applicationRouting,
         )
@@ -2844,6 +2883,7 @@ class ZeroTierVpnService : VpnService() {
             stoppedGeneration = sessionGeneration.incrementAndGet()
             scheduledTunSession = null
             reconciledTargets = null
+            lastPhysicalLanPrefixes = null
             routingRevision++
             if (!keepForeground) targets = NetworkTargets()
             selectedNetwork = null
