@@ -56,8 +56,10 @@ python3 -I scripts/verify-release.py app/build/outputs/apk/release/app-release.a
 
 ## 发布到 GitHub Releases
 
-1. 等待目标 `main` 提交的 Android CI 通过，完成上面的本地验收。每次发布使用新的 `vX.Y.Z` 标签（不允许前导零）；新版本的标签及 Git 提交数都必须比已发布版本大。不要重打或移动已发布的标签。
+1. 等待目标 `main` 提交的 Android CI 通过，每次发布使用新的 `vX.Y.Z` 标签（不允许前导零）；新版本的标签及 Git 提交数都必须比已有 Release（包括草稿）大。不要重打或移动已发布的标签。
 2. 推送标签，例如 `git push origin v1.2.3`。审批 `Android Release` 运行中的 `android-release` 部署。
-3. 工作流运行单元测试和 Release Lint，构建并验证签名 APK/AAB，再发布两份二进制、`SHA256SUMS` 和第三方许可声明。发布任务与签名任务隔离，不接收密钥。确认 GitHub Release 上的下载和版本说明可用。
+3. 工作流运行单元测试和 Release Lint，构建并验证签名 APK/AAB，再创建 Draft Release，附上两份二进制、`SHA256SUMS` 和第三方许可声明。发布任务与签名任务隔离，不接收密钥。
+4. 维护者从 GitHub Release 草稿下载安装签名 APK，完成真机验收，并检查下载文件及版本说明。
+5. 验收通过后，在 GitHub Releases 编辑该草稿，手动点击 **Publish release** 公开发布。无需重新构建或推送标签。
 
 发布失败时先查看 Actions 日志。发布前失败可重新运行；若 GitHub 已留下未完成的草稿，请先确认它未公开且对应本次运行，再由维护者检查并处理草稿。工作流不会自动覆盖已有 Release。工作流产物保留 7 天，可用于核对发布失败时生成的文件。
