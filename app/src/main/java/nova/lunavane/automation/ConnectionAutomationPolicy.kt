@@ -50,6 +50,16 @@ internal class ConnectionAutomationPolicy(
         state = resolveStaleTransition(state, nowMillis)
         val reduced = reduce(state, event, nowMillis)
         val (evaluated, decision) = evaluate(reduced, nowMillis)
+        // Every transition change starts (or ends) its own timeout window. Without
+        // this, a STOPPING transition would inherit the timestamp of the STARTING
+        // transition it cancelled and be resolved as stale too early.
+        if (evaluated.transition == VpnTransition.IDLE) {
+            transitionStartedAtMillis = null
+        } else if (evaluated.transition != reduced.transition ||
+            transitionStartedAtMillis == null
+        ) {
+            transitionStartedAtMillis = nowMillis
+        }
         val changed = evaluated != reduced && decision != AutomationDecision.NONE
         state = evaluated.copy(
             lastTrigger = triggerFor(event),
@@ -107,7 +117,13 @@ internal class ConnectionAutomationPolicy(
             }
             is AutomationEvent.TransitionTimedOut -> when (event.transition) {
                 VpnTransition.STARTING -> recordStartFailure(current, nowMillis)
-                VpnTransition.STOPPING -> current.copy(transition = VpnTransition.IDLE)
+                // The stop did not surface. Keep whatever runtime the service last
+                // reported so another manual stop or a later runtime callback can
+                // recover; the engine itself never re-sends the command.
+                VpnTransition.STOPPING -> current.copy(
+                    transition = VpnTransition.IDLE,
+                    forceStop = false,
+                )
                 VpnTransition.IDLE -> current
             }
             is AutomationEvent.CommandFailed -> when (event.transition) {
@@ -256,8 +272,21 @@ internal class ConnectionAutomationPolicy(
     ): AutomationState {
         if (running) {
             if (current.vpnRunning) {
-                // A redundant running callback still clears a stale transition.
-                return current.copy(transition = VpnTransition.IDLE)
+                // A redundant running callback still clears a stale transition, but it
+                // must not clear a STOPPING transition: a late success from the start a
+                // stop just cancelled must wait for the stop to complete or time out.
+                return if (current.transition == VpnTransition.STOPPING) {
+                    current
+                } else {
+                    current.copy(transition = VpnTransition.IDLE, forceStop = false)
+                }
+            }
+            if (current.transition == VpnTransition.STOPPING) {
+                // The latest user intent was a stop. A start that surfaces afterwards is
+                // exactly the delayed STARTING success this state machine must not let
+                // override that intent; remember the runtime but stay in STOPPING until
+                // the stop completes, fails, or times out.
+                return current.copy(vpnRunning = true)
             }
             return current.copy(
                 vpnRunning = true,
@@ -291,11 +320,16 @@ internal class ConnectionAutomationPolicy(
         // The service reported that it is not running while a start was still in
         // flight: that start failed before this machine could observe a running
         // session. Record it so the bounded retry (or the lack of any intent)
-        // decides the next step instead of leaving CONNECTING forever.
-        return if (current.transition == VpnTransition.STARTING) {
-            recordStartFailure(current, nowMillis)
-        } else {
-            current
+        // decides the next step instead of leaving CONNECTING forever. A STOPPING
+        // transition is completed instead: the stop was issued for a start that
+        // never surfaced, and this "not running" report is its confirmation.
+        return when (current.transition) {
+            VpnTransition.STARTING -> recordStartFailure(current, nowMillis)
+            VpnTransition.STOPPING -> current.copy(
+                transition = VpnTransition.IDLE,
+                forceStop = false,
+            )
+            VpnTransition.IDLE -> current
         }
     }
 
@@ -356,6 +390,10 @@ internal class ConnectionAutomationPolicy(
         failedStartKey = null,
         startFailureCount = 0,
         retryAtMillis = 0L,
+        // A cancelled connection must not be resurrected later by the recovery intent
+        // recorded with a trusted-Wi-Fi suspension. The suspension itself is kept so a
+        // still-matching trusted network continues to describe the runtime state.
+        suspension = current.suspension?.takeIf { !it.recoveryIntent },
         transition = if (current.transition == VpnTransition.STARTING) {
             VpnTransition.IDLE
         } else {
@@ -395,10 +433,29 @@ internal class ConnectionAutomationPolicy(
         current: AutomationState,
         nowMillis: Long,
     ): Pair<AutomationState, AutomationDecision> {
+        if (current.transition == VpnTransition.STOPPING) {
+            // A stop is already in flight. This branch must run before the forceStop
+            // branch so a repeated manual stop (or a cancel) cannot enqueue a second
+            // stop command; the intent is consumed into the existing transition. A
+            // stop issued from a stopped state (cancelled start) keeps that phase
+            // instead of claiming a connected tunnel.
+            val stoppingPhase = when {
+                current.suspension?.recoveryIntent == true -> AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI
+                current.pausedByUser -> AutomationPhase.PAUSED_BY_USER
+                !current.vpnRunning -> current.phase
+                else -> AutomationPhase.CONNECTED
+            }
+            return current.copy(
+                forceStop = false,
+                phase = stoppingPhase,
+                reason = AutomationReason.COMMAND_IN_FLIGHT,
+            ) to AutomationDecision.NONE
+        }
         if (current.forceStop) {
             // A manual stop (or a cancelled start) while the session is still up:
-            // issue it now. A cancel is not a user pause, so it keeps the connected
-            // phase until the stop actually completes.
+            // issue it now and consume the intent into an explicit STOPPING state. The
+            // stop command is never re-sent; only a runtime change, failure or timeout
+            // ends the transition.
             return current.copy(
                 forceStop = false,
                 transition = VpnTransition.STOPPING,
@@ -413,19 +470,6 @@ internal class ConnectionAutomationPolicy(
                     AutomationReason.COMMAND_IN_FLIGHT
                 },
             ) to AutomationDecision.DISCONNECT
-        }
-        if (current.transition == VpnTransition.STOPPING) {
-            // Keep the phase that explains why this stop was issued; the command is
-            // still in flight, so no new decision is made.
-            val stoppingPhase = when {
-                current.suspension?.recoveryIntent == true -> AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI
-                current.pausedByUser -> AutomationPhase.PAUSED_BY_USER
-                else -> AutomationPhase.CONNECTED
-            }
-            return current.copy(
-                phase = stoppingPhase,
-                reason = AutomationReason.COMMAND_IN_FLIGHT,
-            ) to AutomationDecision.NONE
         }
         if (current.forceConnect) {
             // A manual connect while the session is still up is a retry of a failed
@@ -496,9 +540,15 @@ internal class ConnectionAutomationPolicy(
         nowMillis: Long,
     ): Pair<AutomationState, AutomationDecision> {
         // A stop/cancel outranks an in-flight start: a manual disconnect during
-        // STARTING must cancel the start instead of waiting for it to surface.
+        // STARTING must cancel the start instead of waiting for it to surface. The
+        // intent is consumed here and turned into an explicit STOPPING transition, so
+        // repeated events cannot enqueue a second stop command and a runtime report
+        // of "not running" (whether or not the VPN ever reported "running") has a
+        // transition to complete.
         if (current.forceStop) {
             return current.copy(
+                forceStop = false,
+                transition = VpnTransition.STOPPING,
                 phase = if (current.pausedByUser) {
                     AutomationPhase.PAUSED_BY_USER
                 } else {
@@ -741,7 +791,10 @@ internal class ConnectionAutomationPolicy(
         transitionStartedAtMillis = null
         return when (current.transition) {
             VpnTransition.STARTING -> recordStartFailure(current, nowMillis)
-            VpnTransition.STOPPING -> current.copy(transition = VpnTransition.IDLE)
+            VpnTransition.STOPPING -> current.copy(
+                transition = VpnTransition.IDLE,
+                forceStop = false,
+            )
             VpnTransition.IDLE -> current
         }
     }

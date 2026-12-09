@@ -14,6 +14,7 @@ import nova.lunavane.BootStartupStore
 import nova.lunavane.DiagnosticLog
 import nova.lunavane.NetworkProfileStore
 import nova.lunavane.TunnelState
+import nova.lunavane.withOperationFailure
 import nova.lunavane.vpn.ZeroTierVpnService
 
 /**
@@ -60,6 +61,8 @@ internal class ConnectionAutomationController(
     private var lastScheduledToken: Long? = null
     private var pendingTransitionTimeout: Runnable? = null
     private var pendingTransitionRequestId = 0L
+    /** Transition whose confirmation the scheduled timeout is waiting for. */
+    private var pendingTransitionTimeoutKind: VpnTransition? = null
     private var pendingStabilityRunnable: Runnable? = null
     private var pendingRetryRunnable: Runnable? = null
     private var scheduledRetryAtMillis = 0L
@@ -141,7 +144,14 @@ internal class ConnectionAutomationController(
     /** Re-reads the active network identity after a permission or location change. */
     fun refreshNetworkIdentity() {
         ensureStarted()
-        if (monitor == null) syncMonitor() else monitor?.refresh()
+        if (monitor == null) {
+            syncMonitor()
+        } else {
+            // Ask Android for a fresh callback delivery instead of re-reading the
+            // NetworkCapabilities cached before the permission/location change; those
+            // may carry the redacted WifiInfo snapshot forever.
+            monitor?.refreshIdentity()
+        }
     }
 
     /**
@@ -218,8 +228,18 @@ internal class ConnectionAutomationController(
     private fun applyEvent(event: AutomationEvent) {
         if (!started.get()) return
         if (event is AutomationEvent.VpnRuntimeChanged) {
-            cancelTransitionTimeout()
-            if (event.running) inFlightManualConnectId = 0L
+            // Only a runtime report that can confirm the pending transition ends its
+            // timeout. A late "running" report must not cancel the STOPPING timeout:
+            // the policy deliberately keeps STOPPING until the stop itself completes.
+            val confirmsPending = when (pendingTransitionTimeoutKind) {
+                VpnTransition.STARTING, null -> true
+                VpnTransition.STOPPING -> !event.running
+                VpnTransition.IDLE -> true
+            }
+            if (confirmsPending) cancelTransitionTimeout()
+            if (event.running && policy.snapshot().transition != VpnTransition.STOPPING) {
+                inFlightManualConnectId = 0L
+            }
         }
         val outcome = policy.apply(event, nowMillis = System.currentTimeMillis())
         val state = outcome.state
@@ -330,6 +350,10 @@ internal class ConnectionAutomationController(
      * instead of retrying in a loop, and the reason stays visible in diagnostics.
      */
     private fun deliver(intent: Intent, transition: VpnTransition, requestId: Long) {
+        // A new command supersedes the confirmation wait of the previous one. Cancel
+        // it before attempting delivery: if delivery fails, the old timer must not
+        // fire later and record a failure for a transition that is already gone.
+        cancelTransitionTimeout()
         val isConnect = transition == VpnTransition.STARTING
         val outcome = runCatching {
             if (isConnect) {
@@ -360,6 +384,7 @@ internal class ConnectionAutomationController(
     private fun scheduleTransitionTimeout(transition: VpnTransition, requestId: Long) {
         cancelTransitionTimeout()
         pendingTransitionRequestId = requestId
+        pendingTransitionTimeoutKind = transition
         val runnable = Runnable {
             pendingTransitionTimeout = null
             if (!started.get()) return@Runnable
@@ -378,6 +403,7 @@ internal class ConnectionAutomationController(
                 "The VPN service did not acknowledge the ${transition.name.lowercase()} command",
             )
             pendingTransitionRequestId = 0L
+            pendingTransitionTimeoutKind = null
             syncMonitor()
         }
         pendingTransitionTimeout = runnable
@@ -388,6 +414,7 @@ internal class ConnectionAutomationController(
         pendingTransitionTimeout?.let(handler::removeCallbacks)
         pendingTransitionTimeout = null
         pendingTransitionRequestId = 0L
+        pendingTransitionTimeoutKind = null
     }
 
     /**
@@ -401,12 +428,7 @@ internal class ConnectionAutomationController(
             inFlightManualConnectId = 0L
         }
         TunnelState.update { current ->
-            current.copy(
-                operationFailureRequestId = maxOf(current.operationFailureRequestId, requestId),
-                operationFailureKind = kind,
-                operationFailureMessage = message,
-                lastError = if (kind == "CONNECT") message else current.lastError,
-            )
+            current.withOperationFailure(requestId, kind, message)
         }
         DiagnosticLog.append("The ${transition.name.lowercase()} request could not be delivered: $message")
     }
@@ -487,6 +509,7 @@ internal class ConnectionAutomationController(
             if (monitor == null) {
                 val created = PhysicalNetworkMonitor(
                     context = appContext,
+                    identityRequired = state.settings.trustedWifiEnabled,
                     onSnapshot = { physical ->
                         if (started.get()) dispatch(AutomationEvent.NetworkChanged(physical))
                     },
@@ -499,6 +522,11 @@ internal class ConnectionAutomationController(
                 if (!created.isRunning) {
                     reportListenerBlocked("The automation network monitor could not be registered")
                 }
+            } else {
+                // Location-sensitive WifiInfo is requested only while trusted Wi-Fi
+                // needs it. Toggling the feature re-registers the callback so the
+                // platform either includes or stops including that information.
+                monitor?.setIdentityRequired(state.settings.trustedWifiEnabled)
             }
             // Keep the process alive in the background while the monitor must run.
             // A refusal is already reported once by ensureRunning, never retried in a

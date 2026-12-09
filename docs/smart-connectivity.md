@@ -86,6 +86,8 @@
 
 SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文档说明它们需要与 `WifiManager.getScanResults()` 相同的权限，而 `getScanResults()` 在 Android 13+ 仍要求 `ACCESS_FINE_LOCATION`。`NEARBY_WIFI_DEVICES`（无论是否带 `neverForLocation`）只覆盖扫描/连接与 Aware/P2P，不能解锁已连接身份，因此应用既不声明也不请求它；Manifest 中 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 不设 `maxSdkVersion`，两者共用同一系统位置对话框一起请求。
 
+身份读取按版本选择来源：API 26–28 使用进程级 `WifiManager.connectionInfo`（该版本没有网络级传输信息）；API 29–30 使用回调中 `NetworkCapabilities.transportInfo` 提供的 `WifiInfo`。**API 31+** 默认会脱敏回调中的位置敏感字段，即使应用已获定位权限，因此监听器在可信 Wi-Fi 开启且可读取身份（前台定位已授予、系统定位开启）时，以 `NetworkCallback.FLAG_INCLUDE_LOCATION_INFO` 构造回调；其余情况不请求位置信息。权限或系统定位状态改变、以及授予“始终允许”后，监听器会重新注册回调以取得新的 `NetworkCapabilities`，而不是反复读取可能已经脱敏的旧缓存。身份始终限定在当前活动物理 `Network` 的能力对象上，Ethernet 或次要 Wi-Fi 不会借用另一接口的 SSID。
+
 后台读取需要额外两件事，缺一都可能让身份在锁屏后退化为未知：
 
 1. **`ACCESS_BACKGROUND_LOCATION`（“始终允许”）**：前台定位是“仅使用时”授权，应用不可见后位置的 app-op 会按进程能力重新判定。Manifest 声明该权限，在可信 Wi-Fi 开启且前台定位已授予后单独请求（Android 11+ 不再弹对话框，而是跳转到系统位置设置页由用户选择）。用户拒绝不影响功能开启，只是后台匹配不可用。

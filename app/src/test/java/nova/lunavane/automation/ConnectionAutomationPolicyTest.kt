@@ -670,8 +670,16 @@ class ConnectionAutomationPolicyTest {
         // produce a DISCONNECT instead of waiting for the start to surface.
         val stopped = policy.apply(AutomationEvent.ManualDisconnect, 2_500L)
         assertEquals(AutomationDecision.DISCONNECT, stopped.decision)
-        assertEquals(VpnTransition.IDLE, stopped.state.transition)
+        // The intent is consumed into an explicit STOPPING transition, so a later
+        // "not running" report can complete it and no second stop is ever issued.
+        assertEquals(VpnTransition.STOPPING, stopped.state.transition)
+        assertFalse(stopped.state.forceStop)
         assertEquals(AutomationPause.UNTIL_NEXT_BOOT, stopped.state.pause)
+
+        val repeated = policy.apply(AutomationEvent.NetworkChanged(cellular()), 2_600L)
+        assertTrue(repeated.decision != AutomationDecision.DISCONNECT)
+        val confirmed = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 2_700L)
+        assertEquals(VpnTransition.IDLE, confirmed.state.transition)
     }
 
     @Test
@@ -685,7 +693,8 @@ class ConnectionAutomationPolicyTest {
         assertEquals(AutomationDecision.DISCONNECT, cancelled.decision)
         assertEquals(AutomationPause.NONE, cancelled.state.pause)
         assertFalse(cancelled.state.pausedByUser)
-        assertEquals(VpnTransition.IDLE, cancelled.state.transition)
+        assertEquals(VpnTransition.STOPPING, cancelled.state.transition)
+        assertFalse(cancelled.state.forceStop)
     }
 
     @Test
@@ -713,6 +722,140 @@ class ConnectionAutomationPolicyTest {
         assertEquals(failed.state.physical.environmentKey, failed.state.failedStartKey)
         assertEquals(1, failed.state.startFailureCount)
         assertEquals(AutomationReason.START_BACKOFF, failed.state.reason)
+    }
+
+    @Test
+    fun cancelledStartingSessionConvergesWithoutRepeatedStopCommands() {
+        val policy = authored(mobileData = false, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        policy.apply(AutomationEvent.ManualConnect, 1_100L)
+        val started = settle(policy, 1_100L)
+        assertEquals(AutomationDecision.CONNECT, started.decision)
+        assertEquals(VpnTransition.STARTING, started.state.transition)
+
+        // STARTING -> CancelConnect -> exactly one DISCONNECT -> STOPPING.
+        val cancelled = policy.apply(AutomationEvent.CancelConnect, 2_000L)
+        assertEquals(AutomationDecision.DISCONNECT, cancelled.decision)
+        assertEquals(VpnTransition.STOPPING, cancelled.state.transition)
+        assertFalse(cancelled.state.forceStop)
+
+        // Repeated network events must neither re-send the stop nor leave STOPPING.
+        repeat(3) { index ->
+            val repeated = policy.apply(
+                AutomationEvent.NetworkChanged(cellular()),
+                2_100L + index,
+            )
+            assertEquals(AutomationDecision.NONE, repeated.decision)
+            assertEquals(VpnTransition.STOPPING, repeated.state.transition)
+        }
+
+        // The VPN never reported running; its completion still ends STOPPING.
+        val confirmed = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 2_500L)
+        assertEquals(VpnTransition.IDLE, confirmed.state.transition)
+        assertEquals(AutomationDecision.NONE, confirmed.decision)
+        assertFalse(confirmed.state.vpnRunning)
+    }
+
+    @Test
+    fun lateStartSuccessDoesNotOverrideACancel() {
+        val policy = authored(mobileData = false, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        policy.apply(AutomationEvent.ManualConnect, 1_100L)
+        settle(policy, 1_100L)
+        val cancelled = policy.apply(AutomationEvent.CancelConnect, 2_000L)
+        assertEquals(VpnTransition.STOPPING, cancelled.state.transition)
+
+        // The delayed STARTING success belongs to the generation the cancel just
+        // stopped. It may be recorded, but it must not resurrect the session.
+        val late = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 2_100L)
+        assertTrue(late.state.vpnRunning)
+        assertEquals(VpnTransition.STOPPING, late.state.transition)
+        assertTrue(late.decision != AutomationDecision.CONNECT)
+        assertTrue(late.decision != AutomationDecision.KEEP_CONNECTED)
+
+        val redundant = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 2_200L)
+        assertEquals(VpnTransition.STOPPING, redundant.state.transition)
+        assertTrue(redundant.decision != AutomationDecision.CONNECT)
+
+        val completed = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 2_300L)
+        assertEquals(VpnTransition.IDLE, completed.state.transition)
+        assertFalse(completed.state.vpnRunning)
+    }
+
+    @Test
+    fun stopFailureAndTimeoutLeaveARecoverableState() {
+        val policy = authored(mobileData = false, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        policy.apply(AutomationEvent.ManualConnect, 1_100L)
+        settle(policy, 1_100L)
+        policy.apply(AutomationEvent.CancelConnect, 2_000L)
+
+        // A delivery failure ends STOPPING without inventing a running session.
+        val failed = policy.apply(AutomationEvent.CommandFailed(VpnTransition.STOPPING), 2_100L)
+        assertEquals(VpnTransition.IDLE, failed.state.transition)
+        assertFalse(failed.state.forceStop)
+
+        // The user can immediately ask for a fresh connection again.
+        val reconnect = policy.apply(AutomationEvent.ManualConnect, 2_200L)
+        assertTrue(
+            reconnect.decision == AutomationDecision.CONNECT ||
+                reconnect.decision == AutomationDecision.WAIT_FOR_NETWORK,
+        )
+        val started = settle(policy, 2_200L)
+        assertEquals(AutomationDecision.CONNECT, started.decision)
+        assertEquals(VpnTransition.STARTING, started.state.transition)
+
+        // A stop timeout for a session that did report running keeps that fact and
+        // does not repeat the stop on its own.
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 6_000L)
+        val stopping = policy.apply(AutomationEvent.ManualDisconnect, 6_100L)
+        assertEquals(AutomationDecision.DISCONNECT, stopping.decision)
+        assertEquals(VpnTransition.STOPPING, stopping.state.transition)
+        // A repeated manual stop while the stop is in flight is consumed, not sent.
+        val repeatedStop = policy.apply(AutomationEvent.ManualDisconnect, 6_150L)
+        assertEquals(AutomationDecision.NONE, repeatedStop.decision)
+        assertEquals(VpnTransition.STOPPING, repeatedStop.state.transition)
+        assertFalse(repeatedStop.state.forceStop)
+        val timedOut = policy.apply(AutomationEvent.TransitionTimedOut(VpnTransition.STOPPING), 6_500L)
+        assertEquals(VpnTransition.IDLE, timedOut.state.transition)
+        assertTrue(timedOut.state.vpnRunning)
+        assertTrue(timedOut.decision != AutomationDecision.DISCONNECT)
+
+        // The latest manual intent can still issue a new stop.
+        val retried = policy.apply(AutomationEvent.ManualDisconnect, 6_600L)
+        assertEquals(AutomationDecision.DISCONNECT, retried.decision)
+        assertEquals(VpnTransition.STOPPING, retried.state.transition)
+    }
+
+    @Test
+    fun cancelClearsTheRecoveryIntent() {
+        val policy = authored(trusted = true)
+        policy.apply(
+            AutomationEvent.RestoreTransient(
+                pause = AutomationPause.NONE,
+                suspension = TrustedWifiSuspension(
+                    profileId = "home-rule",
+                    recoveryIntent = true,
+                    sinceMillis = 1_000L,
+                ),
+                manualOverride = null,
+            ),
+            0L,
+        )
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val recoveryStart = settle(policy, 1_000L)
+        assertEquals(AutomationDecision.CONNECT, recoveryStart.decision)
+        assertTrue(recoveryStart.state.recoveryPending)
+
+        val cancelled = policy.apply(AutomationEvent.CancelConnect, 1_900L)
+        assertEquals(AutomationDecision.DISCONNECT, cancelled.decision)
+        assertFalse(cancelled.state.recoveryPending)
+        assertNull(cancelled.state.suspension)
+
+        policy.apply(AutomationEvent.VpnRuntimeChanged(false), 2_000L)
+        val afterChange = policy.apply(AutomationEvent.NetworkChanged(cellular(key = "cell-2")), 2_100L)
+        assertTrue(afterChange.decision != AutomationDecision.CONNECT)
+        assertFalse(afterChange.state.recoveryPending)
     }
 
     @Test

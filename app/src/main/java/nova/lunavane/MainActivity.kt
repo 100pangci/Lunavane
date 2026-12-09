@@ -237,9 +237,7 @@ class MainActivity : ComponentActivity() {
                             PendingKind.SYNC -> "SYNC"
                             PendingKind.DISCONNECT -> "DISCONNECT"
                         }
-                        if (state.operationFailureRequestId >= action.requestId &&
-                            state.operationFailureKind == failureKind
-                        ) {
+                        if (state.operationFailureMatches(action.requestId, failureKind)) {
                             DiagnosticLog.append(
                                 state.operationFailureMessage
                                     ?: "The ${failureKind.lowercase()} request failed",
@@ -358,8 +356,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         val requestId = trafficRoutingSyncRequestId
                         if (requestId <= 0L) return@LaunchedEffect
-                        val failed = state.operationFailureRequestId >= requestId &&
-                            state.operationFailureKind == "SYNC"
+                        val failed = state.operationFailureMatches(requestId, "SYNC")
                         when {
                             failed -> {
                                 trafficRoutingSyncRequestId = 0L

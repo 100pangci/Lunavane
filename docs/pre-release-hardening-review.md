@@ -26,6 +26,18 @@
 | U6 | 中 | `MainActivity`、流量路由设置 | 配置/策略保存成功与实际应用成功混淆 | 增加 `trafficRoutingApplying`/`applyFailed` 与类型化消息结果；活动会话显示“已保存，正在应用/已应用/已保存但未应用” |
 | U7 | 中 | 高级路由、应用分流、可信 Wi-Fi 编辑页 | Activity 重建丢失编辑草稿 | 使用 `rememberSaveable` + 自定义 `Saver`（JSON / 字符串列表）保存草稿 |
 
+## 1A. 二次复核补充修复（PR #9）
+
+在 fbd73f2 的二次 Review 中又确认了 5 项遗留问题。这一轮只做定向修复，不改变既有架构与功能范围。
+
+| 编号 | 严重程度 | 位置 | 问题 | 修复 |
+| --- | --- | --- | --- | --- |
+| R1 | 高 | `PhysicalNetworkMonitor`、`WifiIdentityReader` | Android 12+ 默认脱敏回调中的 `NetworkCapabilities.transportInfo`；仅靠已授予的定位权限无法让已缓存回调恢复真实 SSID/BSSID，可信 Wi-Fi 在 API 31+ 可能永远匹配不到 | API 31+ 在可信 Wi-Fi 需要身份且前台定位已授予、系统定位开启时，用 `NetworkCallback.FLAG_INCLUDE_LOCATION_INFO` 构造回调；API 29–30 使用 `transportInfo`，API 26–28 回退 `WifiManager.connectionInfo`。权限/系统定位状态变化后重新注册回调以取得新快照；可信 Wi-Fi 关闭时不读取也不请求位置信息；身份始终限定在活动物理 `Network` 的能力对象上 |
+| R2 | 高 | `ConnectionAutomationPolicy`、`ConnectionAutomationController` | `STARTING` 期间取消/手动断开后，`evaluateStopped()` 返回 `DISCONNECT` 却不消费 `forceStop`、也不进入 `STOPPING`；VPN 未报告过 running 时后续 `VpnRuntimeChanged(false)` 无法清理，导致重复发送停止并长期不收敛 | 发出停止时原子消费 `forceStop` 并进入 `STOPPING`；`VpnRuntimeChanged(false)` 无论是否曾 running 都能完成 `STOPPING`；迟到启动成功不覆盖停止意图；停止失败/超时清除过渡并保留最后运行状态，可再次手动操作；取消清除恢复意图；控制器只在能确认过渡的运行状态上报时取消超时 |
+| R3 | 中 | `ZeroTierVpnService` | 物理 LAN 前缀在获取 `lifecycleLock` 之前读取，可能与新的 `routingRevision` 组合成被误判有效的 `TunInputs`；`rebuildTun()` 还会反向写入前缀状态 | 新增 `PhysicalLanExclusionLedger` 作为前缀与 revision 的单一所有者；观察回调路径独占发布，`rebuildTun()` 在同一 `lifecycleLock` 内原子捕获前缀、revision、目标与成员，只消费不写回；每次新会话 `reset()`，旧会话/回调不能污染 |
+| R4 | 中 | `ZeroTierVpnService` | 路由数量超限分支只检查旧接口存活，未检查应用分流策略是否变化；保留旧 TUN 会把新策略已移除的应用继续放行 | 与接口建立失败分支共用 `canReuseTunAfterPolicyFailure()`：仅当新旧 `applicationRouting` 完全一致时才保留旧接口并施加 `AppliedTun.filter`；否则关闭接口并报告策略应用失败 |
+| R5 | 中 | `ZeroTierVpnService`、控制器、`MainActivity` | 延迟完成的路由规划用实时 `targets.syncRequestId` 报告失败；同时 `maxOf()` 只抬升 ID 却无条件覆盖 kind/message，错误消息可能与请求 ID 不匹配 | 失败使用 `TunInputs.desired.syncRequestId`；新增 `TunnelUiState.withOperationFailure()` 将 ID/kind/message 原子写入，旧请求结果整体忽略；UI 以请求 ID 与 kind 精确匹配；同步确认也使用捕获的目标快照 |
+
 ## 2. 新增回归测试
 
 JVM 用例位于 `app/src/test/java/nova/lunavane/`：
@@ -37,17 +49,37 @@ JVM 用例位于 `app/src/test/java/nova/lunavane/`：
   - `aStartThatNeverRunsIsRecordedAsAFailure`
   - `failedStartsKeepTheRecoveryIntentUntilTheSessionRuns`（覆盖 5 s / 20 s / 60 s 退避、耗尽、环境变化重新武装、仅真正运行才消费意图）
   - `manualConnectOnARunningSessionRequestsARestart`
+  - `cancelledStartingSessionConvergesWithoutRepeatedStopCommands`（STARTING → CancelConnect → 单次 DISCONNECT → 重复网络事件 → `VpnRuntimeChanged(false)` → IDLE）
+  - `lateStartSuccessDoesNotOverrideACancel`
+  - `stopFailureAndTimeoutLeaveARecoverableState`（停止投递失败、重复手动停止去重、超时后再次手动停止）
+  - `cancelClearsTheRecoveryIntent`
+- `automation/TrustedWifiProfilesTest.kt`
+  - `identitySourceMatchesEachSupportedAndroidRelease`
+  - `locationInfoIsRequestedOnlyWhenTrustedWifiCanReadIt`
+- `vpn/PhysicalLanExclusionTest.kt`
+  - `normalizationKeepsOnlyPrivatePhysicalLinkAddresses`
+  - `publishingBumpsThePlanRevisionOnlyWhenTheExclusionApplies`
+  - `resetDropsEveryPrefixAndAdvancesTheRevision`
+  - `concurrentPublishAndCaptureNeverTearTheSnapshot`（并发发布与捕获不得产生前缀/revision 错配）
+  - `aFailedPlanMayReuseTheOldTunOnlyWithTheSameApplicationSelection`（含路由超限 + 应用列表变化）
+- `OperationFailureTest.kt`
+  - `idKindAndMessageAdvanceTogether`
+  - `aLateFailureFromAnOlderRequestIsIgnoredEntirely`
+  - `theSameRequestMayUpdateItsMessage`
+  - `resultsWithoutACallerVisibleRequestAreNotRecorded`
+  - `onlyTheExactRequestAndKindMatches`
+  - `aNewerRequestIsNeverFinishedByAnOlderFailure`
 - `ui/ConnectionStatusTest.kt`
   - `a failed configuration keeps the session an error even while a target is installed`
   - `a failed configuration on the legacy path is an error`
 
-FAIL-CLOSED 的 TUN/包调度逻辑与真实 `NetworkCallback` 快照仍属设备行为，无法用当前 JVM 测试覆盖，已列入设备清单。
+FAIL-CLOSED 的 TUN/包调度逻辑、真实 `NetworkCallback` 快照以及 API 31+ 位置信息标志的设备行为仍无法用当前 JVM 测试覆盖，已列入设备清单。
 
 ## 3. 本地验证结果
 
 | 项目 | 结果 |
 | --- | --- |
-| `./gradlew --no-daemon :app:testDebugUnitTest` | 通过：27 个测试类、251 个用例，0 失败、0 错误、0 跳过 |
+| `./gradlew --no-daemon :app:testDebugUnitTest` | 通过：29 个测试类、268 个用例，0 失败、0 错误、0 跳过 |
 | `./gradlew --no-daemon :app:lintDebug` | 通过：0 错误，71 条警告（均为既有类别） |
 | `./gradlew --no-daemon :app:assembleDebug` | 通过：`app/build/outputs/apk/debug/app-debug.apk` |
 | 真机 / 模拟器 | 未执行（无连接设备） |
@@ -62,6 +94,9 @@ FAIL-CLOSED 的 TUN/包调度逻辑与真实 `NetworkCallback` 快照仍属设�
 5. **恢复意图持久化范围**：策略与运行时状态可跨进程重建，但若服务/监听从未再次被拉起，恢复只能等待用户打开应用或系统重启；平台契约不变。
 6. **RESTART 语义**：已运行失败会话的重启会重建 Core/TUN/UDP，自动化不会把它当作新的用户连接；仍需真机确认内部重启不触发暂停/覆盖清除。
 7. **无 instrumented 测试**：`connectedDebugAndroidTest` 仍无测试源，服务生命周期与 NetworkCallback 行为无自动化覆盖。
+8. **API 31+ 位置信息标志**：`FLAG_INCLUDE_LOCATION_INFO` 的实际脱敏行为、权限撤销/恢复及厂商 ROM 差异只能真机确认；JVM 测试只固定版本分支与请求条件。
+9. **状态机收敛**：取消/停止的 JVM 用例覆盖完整事件序列，但停投递失败、服务进程被杀与授权撤销的组合仍需真机确认；策略在 20 s 自行清理 `STOPPING`，控制器超时为 25 s，二者都只产生一次停止命令。
+10. **LAN 快照并发测试**：JVM 用例验证 ledger 的原子捕获契约；真实 `NetworkCallback` 的线程投递与 TUN 建立耗时仍需设备日志确认，尤其在快速切换多个物理接口时。
 
 ## 5. 下一阶段真机验收清单
 
@@ -69,10 +104,11 @@ FAIL-CLOSED 的 TUN/包调度逻辑与真实 `NetworkCallback` 快照仍属设�
 
 1. `docs/smart-connectivity-device-testing.md`
    - 第 2–8 节全部基线（移动数据、可信 Wi-Fi、手动/暂停、开机、后台权限、配置与诊断、前序回归）。
-   - 第 9 节 H1–H12：连接失败/取消/超时终态、STARTING 手动断开、迟到启动、恢复意图保留与有界退避、显式暂停跨重启、磁贴状态、挂起文案、活动会话策略应用状态、草稿保留、类型化配置消息。
+   - 第 9 节 H1–H16：连接失败/取消/超时终态、STARTING 手动断开、迟到启动、恢复意图保留与有界退避、显式暂停跨重启、磁贴状态、挂起文案、活动会话策略应用状态、草稿保留、类型化配置消息、取消后停止收敛、迟到启动成功、停止失败/超时、取消清除恢复意图。
+   - 第 3 节 T14–T16：Android 12+ 位置信息标志与权限/定位变化后的身份恢复；可信 Wi-Fi 关闭时不请求位置信息。
 2. `docs/multi-network-device-testing.md`
    - 第 15–17 节：应用分流、逐网络接受、自定义路由、排除、DNS/MTU、配置导入。
-   - 第 19 节：路由超限/Android 拒绝新 TUN 的 fail-closed、应用集合失败关闭、物理 LAN 前缀变化只重算 TUN、过期快照、失败后重试触发完整重启。
+   - 第 19 节：路由超限/Android 拒绝新 TUN 的 fail-closed、应用集合失败关闭、物理 LAN 前缀变化只重算 TUN、过期快照、失败后重试触发完整重启；第 7–9 项覆盖路由超限与应用列表同时变化、延迟规划失败归属旧请求、快速接口切换下的 LAN 快照一致性。
    - 第 14 节：双栈、休眠、资源释放与线程/文件描述符稳定性。
 3. 在至少一台 Android 8–12 与一台 Android 13+ 设备上分别执行排除路由与前台服务类型相关用例；记录厂商 ROM 差异。
 4. 记录所有失败项的诊断事件时间点与脱敏日志；未执行项标记“未执行”，不得写成通过。

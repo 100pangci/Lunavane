@@ -25,6 +25,50 @@ internal sealed interface WifiIdentityRead {
     data object Unavailable : WifiIdentityRead
 }
 
+/**
+ * Where the connected access point's identity can come from on a given release.
+ *
+ * API 29 (`Q`) added `NetworkCapabilities#getTransportInfo()`, which binds the
+ * `WifiInfo` to the exact physical `Network`. API 31 (`S`) started redacting
+ * location-sensitive callback fields unless the callback was constructed with
+ * `FLAG_INCLUDE_LOCATION_INFO`; the source stays `TRANSPORT_INFO`, but the monitor
+ * must request the flag while trusted Wi-Fi is enabled. API 26–28 only offer the
+ * process-wide `WifiManager.connectionInfo`.
+ */
+internal enum class WifiIdentitySource {
+    /** Trusted Wi-Fi is off; no location-sensitive information is read at all. */
+    NONE,
+
+    /** `NetworkCapabilities.transportInfo` from the callback for the active network. */
+    TRANSPORT_INFO,
+
+    /** `WifiManager.connectionInfo` on releases without `transportInfo`. */
+    PROCESS_CONNECTION_INFO,
+}
+
+internal fun wifiIdentitySource(sdkInt: Int, identityRequired: Boolean): WifiIdentitySource = when {
+    !identityRequired -> WifiIdentitySource.NONE
+    sdkInt >= Build.VERSION_CODES.Q -> WifiIdentitySource.TRANSPORT_INFO
+    else -> WifiIdentitySource.PROCESS_CONNECTION_INFO
+}
+
+/**
+ * Android 12+ sanitizes `NetworkCapabilities` delivered to a `NetworkCallback`
+ * unless the callback was created with `FLAG_INCLUDE_LOCATION_INFO`. The flag is
+ * requested only when the identity is actually needed and the app can read it:
+ * without fine location (or with system location off) the platform would redact
+ * the fields anyway.
+ */
+internal fun includeLocationInfoInCallbacks(
+    sdkInt: Int,
+    identityRequired: Boolean,
+    fineLocationGranted: Boolean,
+    locationEnabled: Boolean,
+): Boolean = sdkInt >= Build.VERSION_CODES.S &&
+    identityRequired &&
+    fineLocationGranted &&
+    locationEnabled
+
 internal enum class WifiPermissionRequirement {
     /**
      * `ACCESS_FINE_LOCATION`, with system location switched on, on every supported
@@ -149,15 +193,25 @@ internal object WifiIdentityReader {
         if (!locationEnabled(context)) {
             return WifiIdentityRead.Blocked(requiredRequirement())
         }
-        val info = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Without capabilities from the callback we cannot prove which Wi-Fi
-            // network this read belongs to. Returning the process-wide connection
-            // would be wrong on an Ethernet or secondary-Wi-Fi underlay.
-            if (capabilities == null) return WifiIdentityRead.Blocked(WifiPermissionRequirement.NONE)
-            capabilities.transportInfo as? WifiInfo
-        } else {
-            runCatching { wifiManager.connectionInfo }.getOrNull()
-        }) ?: return if (hasBackgroundLocationPermission(context)) {
+        val info = when (wifiIdentitySource(Build.VERSION.SDK_INT, identityRequired = true)) {
+            WifiIdentitySource.NONE -> return WifiIdentityRead.Unavailable
+            WifiIdentitySource.TRANSPORT_INFO -> {
+                // Explicit SDK guard for lint; wifiIdentitySource already guarantees
+                // API 29+ for this branch.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    return WifiIdentityRead.Unavailable
+                }
+                // Without capabilities from the callback we cannot prove which Wi-Fi
+                // network this read belongs to. Returning the process-wide connection
+                // would be wrong on an Ethernet or secondary-Wi-Fi underlay. On API 31+
+                // the platform also omits the WifiInfo unless the callback requested
+                // FLAG_INCLUDE_LOCATION_INFO, so a missing transport info stays unknown.
+                if (capabilities == null) return WifiIdentityRead.Blocked(WifiPermissionRequirement.NONE)
+                capabilities.transportInfo as? WifiInfo
+            }
+            WifiIdentitySource.PROCESS_CONNECTION_INFO ->
+                runCatching { wifiManager.connectionInfo }.getOrNull()
+        } ?: return if (hasBackgroundLocationPermission(context)) {
             WifiIdentityRead.Blocked(WifiPermissionRequirement.NONE)
         } else {
             WifiIdentityRead.Blocked(WifiPermissionRequirement.BACKGROUND_LOCATION)

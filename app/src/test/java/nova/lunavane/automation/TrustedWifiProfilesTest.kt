@@ -9,6 +9,32 @@ import org.junit.Test
 
 class TrustedWifiProfilesTest {
     @Test
+    fun identitySourceMatchesEachSupportedAndroidRelease() {
+        // API 26-28 predate NetworkCapabilities.transportInfo.
+        assertEquals(WifiIdentitySource.PROCESS_CONNECTION_INFO, wifiIdentitySource(26, true))
+        assertEquals(WifiIdentitySource.PROCESS_CONNECTION_INFO, wifiIdentitySource(28, true))
+        // API 29-30 expose the WifiInfo bound to the callback's Network.
+        assertEquals(WifiIdentitySource.TRANSPORT_INFO, wifiIdentitySource(29, true))
+        assertEquals(WifiIdentitySource.TRANSPORT_INFO, wifiIdentitySource(30, true))
+        // API 31+ also need the callback flag, but the source stays transportInfo.
+        assertEquals(WifiIdentitySource.TRANSPORT_INFO, wifiIdentitySource(31, true))
+        assertEquals(WifiIdentitySource.TRANSPORT_INFO, wifiIdentitySource(36, true))
+        // Nothing location-sensitive is requested while trusted Wi-Fi is off.
+        assertEquals(WifiIdentitySource.NONE, wifiIdentitySource(29, false))
+        assertEquals(WifiIdentitySource.NONE, wifiIdentitySource(36, false))
+    }
+
+    @Test
+    fun locationInfoIsRequestedOnlyWhenTrustedWifiCanReadIt() {
+        assertFalse(includeLocationInfoInCallbacks(30, true, true, true))
+        assertFalse(includeLocationInfoInCallbacks(31, false, true, true))
+        assertFalse(includeLocationInfoInCallbacks(31, true, false, true))
+        assertFalse(includeLocationInfoInCallbacks(31, true, true, false))
+        assertTrue(includeLocationInfoInCallbacks(31, true, true, true))
+        assertTrue(includeLocationInfoInCallbacks(36, true, true, true))
+    }
+
+    @Test
     fun bssidNormalizationAcceptsCommonSeparators() {
         assertEquals("aa:bb:cc:dd:ee:ff", normalizeBssid("AA:BB:CC:DD:EE:FF"))
         assertEquals("aa:bb:cc:dd:ee:ff", normalizeBssid("aa-bb-cc-dd-ee-ff"))

@@ -171,6 +171,36 @@ internal data class TunnelUiState(
     val failedNetworkCount: Int get() = networks.values.count { it.isFailed }
 }
 
+/**
+ * Merges one terminal CONNECT/SYNC/DISCONNECT result into the UI state.
+ *
+ * The request id, kind and message are written as a single unit. A late result for
+ * an older request is ignored entirely instead of overwriting the kind/message of a
+ * newer result, which would attach one request's error to another request's id.
+ * Results with no caller-visible request id (automation commands) are not recorded.
+ */
+internal fun TunnelUiState.withOperationFailure(
+    requestId: Long,
+    kind: String,
+    message: String,
+): TunnelUiState {
+    if (requestId <= 0L || requestId < operationFailureRequestId) return this
+    return copy(
+        operationFailureRequestId = requestId,
+        operationFailureKind = kind,
+        operationFailureMessage = message,
+        lastError = if (kind == "CONNECT") message else lastError,
+    )
+}
+
+/**
+ * True when the recorded terminal failure belongs to this exact request. Request
+ * ids are globally unique and monotonic, so a failure from any other request —
+ * including a newer one — must never finish this pending action.
+ */
+internal fun TunnelUiState.operationFailureMatches(requestId: Long, kind: String): Boolean =
+    requestId > 0L && operationFailureRequestId == requestId && operationFailureKind == kind
+
 internal object TunnelState {
     private val mutableState = MutableStateFlow(TunnelUiState())
     val state = mutableState.asStateFlow()
