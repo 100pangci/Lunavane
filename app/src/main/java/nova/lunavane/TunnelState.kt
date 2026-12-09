@@ -112,6 +112,16 @@ internal data class TunnelUiState(
     val sessionStopCompletedGeneration: Long = 0L,
     val sessionStopCompletedRequestId: Long = 0L,
     val connectRequestId: Long = 0L,
+    /** Last CONNECT request whose in-flight session was really terminated. */
+    val stoppedConnectRequestId: Long = 0L,
+    /**
+     * Terminal failure of a CONNECT/SYNC/DISCONNECT request. The pending UI action
+     * matches both the request id and [operationFailureKind]; a stale result can
+     * therefore never finish a newer request.
+     */
+    val operationFailureRequestId: Long = 0L,
+    val operationFailureKind: String? = null,
+    val operationFailureMessage: String? = null,
     val assignedAddresses: List<String> = emptyList(),
     val activeRoutes: List<String> = emptyList(),
     val dnsServers: List<String> = emptyList(),
@@ -141,8 +151,6 @@ internal data class TunnelUiState(
     val excludedTunRoutes: List<String> = emptyList(),
     val dnsPolicyMode: String = "AUTOMATIC",
     val dnsTransport: String? = null,
-    /** Set when Android refused to keep the automation network listener alive. */
-    val automationListenerBlocked: String? = null,
     /** Set when an automation stop was requested by trusted Wi-Fi, kept for diagnostics. */
     val automationSuspendedProfile: String = "",
     /** Set when the last session ended because automation asked it to. */
@@ -162,6 +170,36 @@ internal data class TunnelUiState(
         }
     val failedNetworkCount: Int get() = networks.values.count { it.isFailed }
 }
+
+/**
+ * Merges one terminal CONNECT/SYNC/DISCONNECT result into the UI state.
+ *
+ * The request id, kind and message are written as a single unit. A late result for
+ * an older request is ignored entirely instead of overwriting the kind/message of a
+ * newer result, which would attach one request's error to another request's id.
+ * Results with no caller-visible request id (automation commands) are not recorded.
+ */
+internal fun TunnelUiState.withOperationFailure(
+    requestId: Long,
+    kind: String,
+    message: String,
+): TunnelUiState {
+    if (requestId <= 0L || requestId < operationFailureRequestId) return this
+    return copy(
+        operationFailureRequestId = requestId,
+        operationFailureKind = kind,
+        operationFailureMessage = message,
+        lastError = if (kind == "CONNECT") message else lastError,
+    )
+}
+
+/**
+ * True when the recorded terminal failure belongs to this exact request. Request
+ * ids are globally unique and monotonic, so a failure from any other request —
+ * including a newer one — must never finish this pending action.
+ */
+internal fun TunnelUiState.operationFailureMatches(requestId: Long, kind: String): Boolean =
+    requestId > 0L && operationFailureRequestId == requestId && operationFailureKind == kind
 
 internal object TunnelState {
     private val mutableState = MutableStateFlow(TunnelUiState())
@@ -186,6 +224,10 @@ internal object TunnelState {
                 sessionStopCompletedGeneration = current.sessionStopCompletedGeneration,
                 sessionStopCompletedRequestId = current.sessionStopCompletedRequestId,
                 connectRequestId = current.connectRequestId,
+                stoppedConnectRequestId = current.stoppedConnectRequestId,
+                operationFailureRequestId = current.operationFailureRequestId,
+                operationFailureKind = current.operationFailureKind,
+                operationFailureMessage = current.operationFailureMessage,
                 networkSyncRequestId = current.networkSyncRequestId,
                 lastError = current.lastError,
             )

@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity() {
         const val KEY_DYNAMIC_COLOR = "dynamicColor"
         const val KEY_WORLD_DOCUMENT_KIND = "worldDocumentKind"
         const val ACTION_TIMEOUT_MILLIS = 10_000L
+        const val START_WAIT_TIMEOUT_MILLIS = 20_000L
+        const val CONNECT_TIMEOUT_MILLIS = 25_000L
         val operationIds = AtomicLong()
     }
 
@@ -87,6 +89,12 @@ class MainActivity : ComponentActivity() {
     private val installedApplications = MutableStateFlow(InstalledApplicationList())
     private val configurationImportPreview = MutableStateFlow<ConfigurationImportSession?>(null)
     private val configurationImportError = MutableStateFlow<String?>(null)
+
+    /**
+     * Whether the last configuration message is an error. Kept as typed state so the
+     * screen never has to compare localized strings to decide a colour.
+     */
+    private val configurationMessageIsError = MutableStateFlow(false)
     private val packageLoadExecutor = Executors.newSingleThreadExecutor()
     private val packageLoadSequence = AtomicLong()
     private val configurationIoExecutor = Executors.newSingleThreadExecutor()
@@ -100,6 +108,9 @@ class MainActivity : ComponentActivity() {
     private val automationSnapshot = MutableStateFlow(ConnectionAutomationSnapshot())
     private val automationState = MutableStateFlow(AutomationState())
     private val automationBlocked = MutableStateFlow<String?>(null)
+    private val trafficRoutingApplying = MutableStateFlow(false)
+    private val trafficRoutingApplyFailed = MutableStateFlow(false)
+    private var trafficRoutingSyncRequestId = 0L
     private val wifiPermissionDenied = MutableStateFlow(false)
     private val wifiLocationOff = MutableStateFlow(false)
     private val wifiBackgroundLocationMissing = MutableStateFlow(false)
@@ -174,6 +185,7 @@ class MainActivity : ComponentActivity() {
                     val installedApplicationsState by installedApplications.collectAsState()
                     val configurationPreviewState by configurationImportPreview.collectAsState()
                     val configurationErrorState by configurationImportError.collectAsState()
+                    val configurationErrorIsFailure by configurationMessageIsError.collectAsState()
                     val pending by pendingAction.collectAsState()
                     val awaitingPermission by permissionPending.collectAsState()
                     val wasPermissionDenied by permissionDenied.collectAsState()
@@ -189,6 +201,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val automationRuntime by automationController.state.collectAsState()
                     val automationBlockedState by automationController.blocked.collectAsState()
+                    val automationListenerBlockedState by automationController.listenerBlocked.collectAsState()
+                    val trafficRoutingApplyingState by trafficRoutingApplying.collectAsState()
+                    val trafficRoutingApplyFailedState by trafficRoutingApplyFailed.collectAsState()
                     LaunchedEffect(automationRuntime) {
                         automationState.value = automationRuntime
                     }
@@ -207,22 +222,53 @@ class MainActivity : ComponentActivity() {
                         state.nodeState,
                         state.recoveryPhase,
                         state.connectRequestId,
+                        state.stoppedConnectRequestId,
+                        state.operationFailureRequestId,
+                        state.operationFailureKind,
+                        state.operationFailureMessage,
                         state.networkSyncRequestId,
                         state.networks,
                         state.sessionStopCompletedRequestId,
                         pending,
                     ) {
                         val action = pending ?: return@LaunchedEffect
+                        val failureKind = when (action.kind) {
+                            PendingKind.CONNECT -> "CONNECT"
+                            PendingKind.SYNC -> "SYNC"
+                            PendingKind.DISCONNECT -> "DISCONNECT"
+                        }
+                        if (state.operationFailureMatches(action.requestId, failureKind)) {
+                            DiagnosticLog.append(
+                                state.operationFailureMessage
+                                    ?: "The ${failureKind.lowercase()} request failed",
+                            )
+                            if (action.deleteNetworkId.isNotBlank()) {
+                                DiagnosticLog.append(
+                                    "Kept saved network ${action.deleteNetworkId} because its sync failed",
+                                )
+                            }
+                            finishAction(action)
+                            return@LaunchedEffect
+                        }
                         when (action.kind) {
                             PendingKind.CONNECT -> {
-                                if (state.connectRequestId == action.requestId &&
+                                // A real session stop (not an internal restart) cancels an
+                                // in-flight connect: the latest user intent wins.
+                                val stopped = action.requestId > 0L &&
+                                    state.stoppedConnectRequestId >= action.requestId
+                                if (stopped) {
+                                    DiagnosticLog.append(
+                                        "Connection request ${action.requestId} ended with the session stop",
+                                    )
+                                    finishAction(action)
+                                } else if (state.connectRequestId >= action.requestId &&
                                     (state.nodeReady || state.needsConnectionRetry())
                                 ) {
                                     finishAction(action)
                                 }
                             }
                             PendingKind.SYNC -> {
-                                val acknowledged = state.networkSyncRequestId == action.requestId
+                                val acknowledged = state.networkSyncRequestId >= action.requestId
                                 val targetGone = action.deleteNetworkId.isBlank() ||
                                     state.networks[action.deleteNetworkId] == null
                                 if (acknowledged && targetGone) {
@@ -271,16 +317,72 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    LaunchedEffect(pending, awaitingPermission) {
+                    LaunchedEffect(pending, awaitingPermission, state.tunnelActive) {
                         val action = pending ?: return@LaunchedEffect
+                        // A system permission dialog has its own result callback; the
+                        // pending action must not time out underneath it.
                         if (awaitingPermission) return@LaunchedEffect
-                        delay(ACTION_TIMEOUT_MILLIS)
+                        val timeoutMillis = when {
+                            // Nothing has reached the service yet: this is the
+                            // "waiting for a physical network" phase, which the user
+                            // can cancel from the power button.
+                            action.kind == PendingKind.CONNECT && !state.tunnelActive ->
+                                START_WAIT_TIMEOUT_MILLIS
+                            action.kind == PendingKind.CONNECT -> CONNECT_TIMEOUT_MILLIS
+                            else -> ACTION_TIMEOUT_MILLIS
+                        }
+                        delay(timeoutMillis)
+                        if (action.kind == PendingKind.CONNECT) {
+                            // Withdraw the intent as well, so a session cannot appear
+                            // after the UI has reported that the request ended.
+                            ConnectionAutomationRuntime.ensureStarted(this@MainActivity)
+                                .cancelManualConnect()
+                            DiagnosticLog.append(
+                                "Timed out waiting for the VPN session; the connect request was withdrawn",
+                            )
+                        }
                         if (action.deleteNetworkId.isNotBlank()) {
                             DiagnosticLog.append(
                                 "Timed out waiting for network ${action.deleteNetworkId} to leave; the saved profile was kept",
                             )
                         }
                         finishAction(action)
+                    }
+                    LaunchedEffect(
+                        state.networkSyncRequestId,
+                        state.operationFailureRequestId,
+                        state.operationFailureKind,
+                        state.operationFailureMessage,
+                    ) {
+                        val requestId = trafficRoutingSyncRequestId
+                        if (requestId <= 0L) return@LaunchedEffect
+                        val failed = state.operationFailureMatches(requestId, "SYNC")
+                        when {
+                            failed -> {
+                                trafficRoutingSyncRequestId = 0L
+                                trafficRoutingApplying.value = false
+                                trafficRoutingApplyFailed.value = true
+                                DiagnosticLog.append(
+                                    state.operationFailureMessage
+                                        ?: "The active session could not apply the traffic-routing settings",
+                                )
+                            }
+                            state.networkSyncRequestId >= requestId -> {
+                                trafficRoutingSyncRequestId = 0L
+                                trafficRoutingApplying.value = false
+                                trafficRoutingApplyFailed.value = false
+                                DiagnosticLog.append(
+                                    "Applied client traffic-routing preferences to the active session",
+                                )
+                            }
+                        }
+                    }
+                    LaunchedEffect(state.tunnelActive) {
+                        if (!state.tunnelActive && trafficRoutingSyncRequestId > 0L) {
+                            trafficRoutingSyncRequestId = 0L
+                            trafficRoutingApplying.value = false
+                            trafficRoutingApplyFailed.value = false
+                        }
                     }
 
                     LunavaneApp(
@@ -293,7 +395,11 @@ class MainActivity : ComponentActivity() {
                         installedApplications = installedApplicationsState,
                         configurationPreview = configurationPreviewState,
                         configurationImportError = configurationErrorState,
+                        configurationMessageIsError = configurationErrorIsFailure,
+                        trafficRoutingApplying = trafficRoutingApplyingState,
+                        trafficRoutingApplyFailed = trafficRoutingApplyFailedState,
                         actionPending = pending != null,
+                        connectPending = pending?.kind == PendingKind.CONNECT,
                         pendingNetworkId = pending?.networkId.orEmpty(),
                         permissionDenied = wasPermissionDenied,
                         themeMode = appearanceState.themeMode,
@@ -304,7 +410,9 @@ class MainActivity : ComponentActivity() {
                         bootNotice = bootNoticeState,
                         automationSettings = automationSettingsState,
                         automationState = automationRuntime,
-                        automationBlocked = automationBlockedState,
+                        // A refused command and a listener that cannot stay alive are
+                        // separate failures, but both belong in the same UI notice.
+                        automationBlocked = automationBlockedState ?: automationListenerBlockedState,
                         wifiPermissionDenied = wifiDeniedState,
                         wifiLocationOff = wifiLocationOffState,
                         wifiBackgroundLocationMissing = wifiBackgroundMissingState,
@@ -337,6 +445,7 @@ class MainActivity : ComponentActivity() {
                         onDeorbitManagedMoon = ::deorbitManagedMoon,
                         onConnect = ::connectAll,
                         onDisconnect = ::disconnectAll,
+                        onCancelConnect = ::cancelPendingAction,
                         onSetNetworkEnabled = ::setNetworkEnabled,
                         onRetryNetwork = ::retryNetwork,
                         onSetRouteRule = ::setRouteRule,
@@ -439,8 +548,36 @@ class MainActivity : ComponentActivity() {
         }
         trafficRouting.value = config
         DiagnosticLog.append("Saved client traffic-routing preferences")
-        if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
+        // Saving to disk and applying to the live session are separate outcomes. The
+        // UI must not call this a success until the service acknowledges the sync.
+        if (TunnelState.state.value.tunnelActive) {
+            val requestId = operationIds.incrementAndGet()
+            trafficRoutingSyncRequestId = requestId
+            trafficRoutingApplying.value = true
+            trafficRoutingApplyFailed.value = false
+            sendTrackedSyncRequest(requestId)
+        } else {
+            trafficRoutingSyncRequestId = 0L
+            trafficRoutingApplying.value = false
+            trafficRoutingApplyFailed.value = false
+        }
         return true
+    }
+
+    private fun sendTrackedSyncRequest(requestId: Long) {
+        val intent = Intent(this, ZeroTierVpnService::class.java)
+            .setAction(ZeroTierVpnService.ACTION_SYNC_NETWORKS)
+            .putExtra(ZeroTierVpnService.EXTRA_SYNC_REQUEST_ID, requestId)
+        val started = runCatching {
+            startService(intent)
+        }.onFailure {
+            DiagnosticLog.append("Could not apply traffic-routing settings to the VPN service: ${it.message}")
+        }.isSuccess
+        if (!started) {
+            trafficRoutingSyncRequestId = 0L
+            trafficRoutingApplying.value = false
+            trafficRoutingApplyFailed.value = true
+        }
     }
 
     private fun beginAction(
@@ -499,10 +636,13 @@ class MainActivity : ComponentActivity() {
         applyNetworkProfileState(profiles)
         permissionDenied.value = false
         TunnelState.clearError()
-        if (TunnelState.state.value.tunnelActive) {
-            // Already running: reuse the existing sync path instead of restarting.
+        val tunnel = TunnelState.state.value
+        if (tunnel.tunnelActive) {
+            // The power button only offers connect when the runtime reports a
+            // failure, so this is a retry: the controller rebuilds Core/TUN/underlay
+            // through the service instead of pretending a sync fixed it.
             ConnectionAutomationRuntime.ensureStarted(this).manualConnect(action.requestId)
-            finishAction(action)
+            if (!tunnel.hasConnectionError()) finishAction(action)
         } else {
             requestNotificationPermissionThenVpn()
         }
@@ -562,6 +702,20 @@ class MainActivity : ComponentActivity() {
         // The controller records the manual stop for this boot and owns delivery, so
         // a manual stop always pauses automation and suppresses boot reconnect.
         ConnectionAutomationRuntime.ensureStarted(this).manualDisconnect(action.requestId)
+    }
+
+    /**
+     * Cancels a connection that is still waiting for a physical network, the VPN
+     * permission dialog or the service. This is not a manual stop: automation is not
+     * paused, and the controller withdraws any start that had already been issued.
+     */
+    private fun cancelPendingAction() {
+        val action = pendingAction.value ?: return
+        if (action.kind != PendingKind.CONNECT) return
+        ConnectionAutomationRuntime.ensureStarted(this).cancelManualConnect()
+        permissionPending.value = false
+        DiagnosticLog.append("Connect request ${action.requestId} was cancelled")
+        finishAction(action)
     }
 
     /**
@@ -709,11 +863,14 @@ class MainActivity : ComponentActivity() {
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         permissionPending.value = false
+        val action = pendingAction.value
+        // The request may have been cancelled while the consent dialog was open.
+        if (action == null || action.kind != PendingKind.CONNECT) return@registerForActivityResult
         if (it.resultCode == RESULT_OK) {
-            pendingAction.value?.let(::startTunnel)
+            startTunnel(action)
         } else {
             markPermissionDenied()
-            finishAction()
+            finishAction(action)
         }
     }
 
@@ -1250,9 +1407,14 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun setConfigurationMessage(messageRes: Int?, isError: Boolean) {
+        configurationImportError.value = messageRes?.let(::getString)
+        configurationMessageIsError.value = isError && messageRes != null
+    }
+
     private fun launchConfigurationImport() {
         configurationIoSequence.incrementAndGet()
-        configurationImportError.value = null
+        setConfigurationMessage(null, isError = false)
         configurationImportPreview.value = null
         configurationDocumentPicker.launch(arrayOf("application/json", "text/json", "*/*"))
     }
@@ -1291,10 +1453,10 @@ class MainActivity : ComponentActivity() {
                     if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
                         if (session == null) {
                             configurationImportPreview.value = null
-                            configurationImportError.value = getString(R.string.configuration_import_invalid)
+                            setConfigurationMessage(R.string.configuration_import_invalid, isError = true)
                             DiagnosticLog.append("Rejected an invalid client configuration document")
                         } else {
-                            configurationImportError.value = null
+                            setConfigurationMessage(null, isError = false)
                             configurationImportPreview.value = session
                         }
                     }
@@ -1303,14 +1465,14 @@ class MainActivity : ComponentActivity() {
         }.onFailure {
             if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
                 configurationImportPreview.value = null
-                configurationImportError.value = getString(R.string.configuration_import_invalid)
+                setConfigurationMessage(R.string.configuration_import_invalid, isError = true)
                 DiagnosticLog.append("Rejected an invalid client configuration document")
             }
         }
     }
 
     private fun launchConfigurationExport(includeTrustedWifi: Boolean) {
-        configurationImportError.value = null
+        setConfigurationMessage(null, isError = false)
         val request = configurationIoSequence.incrementAndGet()
         runCatching {
             configurationIoExecutor.execute {
@@ -1322,7 +1484,7 @@ class MainActivity : ComponentActivity() {
                 mainHandler.post {
                     if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
                         if (bytes == null) {
-                            configurationImportError.value = getString(R.string.configuration_export_failed)
+                            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
                             DiagnosticLog.append("Could not create the client configuration export")
                         } else {
                             pendingConfigurationExportBytes = bytes
@@ -1335,7 +1497,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.onFailure {
-            configurationImportError.value = getString(R.string.configuration_export_failed)
+            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
             DiagnosticLog.append("Could not create the client configuration export: ${it.message}")
         }
     }
@@ -1352,8 +1514,13 @@ class MainActivity : ComponentActivity() {
                 }.isSuccess
                 mainHandler.post {
                     if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
-                        configurationImportError.value = getString(
-                            if (written) R.string.configuration_export_complete else R.string.configuration_export_failed,
+                        setConfigurationMessage(
+                            if (written) {
+                                R.string.configuration_export_complete
+                            } else {
+                                R.string.configuration_export_failed
+                            },
+                            isError = !written,
                         )
                         if (written) {
                             DiagnosticLog.append("Exported client configuration without identity or World binaries")
@@ -1362,14 +1529,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.onFailure {
-            configurationImportError.value = getString(R.string.configuration_export_failed)
+            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
             DiagnosticLog.append("Could not write the client configuration export: ${it.message}")
         }
     }
 
     private fun dismissConfigurationPreview() {
         configurationImportPreview.value = null
-        configurationImportError.value = null
+        setConfigurationMessage(null, isError = false)
     }
 
     // 同步提交用于确认多个偏好域写入成功，并在失败时执行回滚。
@@ -1461,7 +1628,7 @@ class MainActivity : ComponentActivity() {
         automationSnapshot.value = ConnectionAutomationStore.read(this)
         ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
         configurationImportPreview.value = null
-        configurationImportError.value = getString(R.string.configuration_import_complete)
+        setConfigurationMessage(R.string.configuration_import_complete, isError = false)
         DiagnosticLog.append("Imported client configuration using ${mode.name.lowercase()} mode")
         if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
         return true

@@ -57,8 +57,10 @@ internal fun automationTriggerLabel(trigger: AutomationTrigger): String = string
         AutomationTrigger.STABILITY_ELAPSED -> R.string.automation_trigger_stability
         AutomationTrigger.TRANSITION_TIMEOUT -> R.string.automation_trigger_timeout
         AutomationTrigger.COMMAND_FAILED -> R.string.automation_trigger_failure
+        AutomationTrigger.RETRY_ELAPSED -> R.string.automation_trigger_retry
         AutomationTrigger.MANUAL_CONNECT -> R.string.automation_trigger_manual_connect
         AutomationTrigger.MANUAL_DISCONNECT -> R.string.automation_trigger_manual_disconnect
+        AutomationTrigger.CANCEL_CONNECT -> R.string.automation_trigger_cancel_connect
         AutomationTrigger.PAUSE -> R.string.automation_trigger_pause
         AutomationTrigger.RESUME -> R.string.automation_trigger_resume
         AutomationTrigger.BOOT -> R.string.automation_trigger_boot
@@ -70,6 +72,7 @@ internal fun automationDecisionLabel(decision: AutomationDecision): String = str
     when (decision) {
         AutomationDecision.NONE -> R.string.automation_reason_nothing
         AutomationDecision.CONNECT -> R.string.action_connect
+        AutomationDecision.RESTART -> R.string.action_retry
         AutomationDecision.DISCONNECT -> R.string.action_disconnect
         AutomationDecision.KEEP_CONNECTED -> R.string.home_status_connected
         AutomationDecision.WAIT_FOR_NETWORK -> R.string.automation_phase_waiting_network

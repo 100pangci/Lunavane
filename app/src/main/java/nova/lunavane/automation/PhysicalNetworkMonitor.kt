@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,17 +25,23 @@ import nova.lunavane.DiagnosticLog
 internal class PhysicalNetworkMonitor(
     context: Context,
     private val client: WifiIdentityReaderClient = AndroidWifiIdentityClient(context.applicationContext),
+    identityRequired: Boolean = false,
     private val onSnapshot: (PhysicalNetworkSnapshot) -> Unit,
     private val onCallbackError: (String) -> Unit = { DiagnosticLog.append(it) },
 ) {
-    private val connectivity = context.applicationContext
-        .getSystemService(ConnectivityManager::class.java)
+    private val appContext = context.applicationContext
+    private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val observations = LinkedHashMap<Network, Observation>()
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private val started = AtomicBoolean(false)
     private var lastSnapshot: PhysicalNetworkSnapshot? = null
+    // Location-sensitive identity is only requested while trusted Wi-Fi needs it.
+    private var requiresWifiIdentity = identityRequired
+    // Default network as reported by callbacks, never a synchronous
+    // ConnectivityManager query that could be stale relative to the callback.
+    private var defaultNetwork: Network? = null
 
     private class Observation {
         var capabilities: NetworkCapabilities? = null
@@ -68,38 +75,8 @@ internal class PhysicalNetworkMonitor(
             onCallbackError("ConnectivityManager is unavailable; automation listening is disabled")
             return
         }
-        val request = android.net.NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        val active = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                update(network, add = true)
-            }
-
-            override fun onCapabilitiesChanged(
-                network: Network,
-                networkCapabilities: NetworkCapabilities,
-            ) {
-                update(network, capabilities = networkCapabilities)
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                update(network, linkProperties = linkProperties)
-            }
-
-            override fun onLost(network: Network) {
-                update(network, remove = true)
-            }
-        }
-        callback = active
-        runCatching { connectivity.registerNetworkCallback(request, active, handler) }
-            .onFailure {
-                callback = null
-                started.set(false)
-                onCallbackError("Could not register the automation network monitor: ${it.message}")
-                return
-            }
+        registerActiveCallback()
+        if (!isRunning) return
         // Android's default network is not always the physical carrier: while this
         // app's own VPN is the default (it is in a VPN application allowlist), the
         // default is the VPN interface. This callback only exists to refresh the
@@ -107,10 +84,12 @@ internal class PhysicalNetworkMonitor(
         // underlay reported by the VPN service stays authoritative.
         val defaultObserver = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                defaultNetwork = network
                 refresh()
             }
 
             override fun onLost(network: Network) {
+                if (defaultNetwork == network) defaultNetwork = null
                 refresh()
             }
 
@@ -118,6 +97,7 @@ internal class PhysicalNetworkMonitor(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
+                defaultNetwork = network
                 refresh()
             }
         }
@@ -129,10 +109,134 @@ internal class PhysicalNetworkMonitor(
             }
     }
 
-    /** Re-reads the active network, e.g. after a permission change. */
+    /**
+     * Whether the callback must ask Android to include location-sensitive fields.
+     *
+     * Android 12 (API 31) stopped delivering the real `WifiInfo` (SSID/BSSID) in
+     * `NetworkCapabilities` unless the callback was constructed with
+     * `FLAG_INCLUDE_LOCATION_INFO`. The flag is only set while trusted Wi-Fi needs the
+     * identity, fine location is granted and system location is on; otherwise the
+     * callback runs in its default mode and no location information is requested.
+     */
+    private fun shouldRequestLocationInfo(): Boolean = includeLocationInfoInCallbacks(
+        sdkInt = Build.VERSION.SDK_INT,
+        identityRequired = requiresWifiIdentity,
+        fineLocationGranted = WifiIdentityReader.hasPermission(appContext),
+        locationEnabled = WifiIdentityReader.locationEnabled(appContext),
+    )
+
+    /**
+     * Enables or disables the location-sensitive identity read. The active callback is
+     * re-registered because the flag has to be supplied at construction time.
+     */
+    fun setIdentityRequired(required: Boolean) {
+        if (requiresWifiIdentity == required) return
+        requiresWifiIdentity = required
+        if (isRunning) reRegisterActiveCallback()
+    }
+
+    /** Re-reads the active network, e.g. after an underlay binding change. */
     fun refresh() {
         if (!isRunning) return
         publish()
+    }
+
+    /**
+     * Discards the cached callback delivery and asks Android for a fresh one.
+     *
+     * Permission and system-location changes never rewrite an already delivered
+     * `WifiInfo`: a callback received before the change can keep a redacted SSID
+     * forever. Re-registering the callback is the supported way to obtain location
+     * information again. The observation map is deliberately kept so the published
+     * snapshot does not pretend the physical network disappeared in between.
+     */
+    fun refreshIdentity() {
+        if (!isRunning) return
+        if (!requiresWifiIdentity) {
+            // Nothing location-sensitive is being read while trusted Wi-Fi is off.
+            publish()
+            return
+        }
+        reRegisterActiveCallback()
+        if (!isRunning) return
+        publish()
+    }
+
+    private fun reRegisterActiveCallback() {
+        if (!isRunning) return
+        val previous = callback
+        callback = null
+        if (previous != null) runCatching { connectivity?.unregisterNetworkCallback(previous) }
+        registerActiveCallback()
+    }
+
+    private fun registerActiveCallback() {
+        if (!started.get() || callback != null || connectivity == null) return
+        val active = createActiveCallback()
+        callback = active
+        val request = android.net.NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { connectivity.registerNetworkCallback(request, active, handler) }
+            .onFailure {
+                callback = null
+                onCallbackError("Could not register the automation network monitor: ${it.message}")
+                // Also unregister the default-network observer; a half-registered
+                // monitor must not keep leaking callbacks after a failed re-registration.
+                stop()
+            }
+    }
+
+    private fun createActiveCallback(): ConnectivityManager.NetworkCallback {
+        val includeLocationInfo = shouldRequestLocationInfo()
+        // The int constructor only exists on API 31+, so it must not be reached on
+        // older releases; the flag itself is a compile-time constant.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && includeLocationInfo) {
+            object : ConnectivityManager.NetworkCallback(
+                ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO,
+            ) {
+                override fun onAvailable(network: Network) {
+                    update(network, add = true)
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities,
+                ) {
+                    update(network, capabilities = networkCapabilities)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    update(network, linkProperties = linkProperties)
+                }
+
+                override fun onLost(network: Network) {
+                    update(network, remove = true)
+                }
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    update(network, add = true)
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities,
+                ) {
+                    update(network, capabilities = networkCapabilities)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    update(network, linkProperties = linkProperties)
+                }
+
+                override fun onLost(network: Network) {
+                    update(network, remove = true)
+                }
+            }
+        }
     }
 
     fun stop() {
@@ -143,6 +247,7 @@ internal class PhysicalNetworkMonitor(
         defaultCallback = null
         observations.clear()
         lastSnapshot = null
+        defaultNetwork = null
         if (active != null) {
             runCatching { connectivity?.unregisterNetworkCallback(active) }
         }
@@ -159,17 +264,25 @@ internal class PhysicalNetworkMonitor(
         linkProperties: LinkProperties? = null,
     ) {
         if (!isRunning) return
-        val observation = observations.getOrPut(network) { Observation() }
         if (add) {
-            // A fresh callback for this network; capabilities and link properties follow.
+            // A fresh callback for this network; capabilities and link properties
+            // follow. Preserve an earlier partial observation instead of replacing
+            // it with an empty one, and keep writing into the object stored in the
+            // map (never an orphaned previous instance).
+            val previous = observations[network]
             observations[network] = Observation().also { fresh ->
-                fresh.capabilities = observation.capabilities
-                fresh.linkProperties = observation.linkProperties
+                fresh.capabilities = previous?.capabilities
+                fresh.linkProperties = previous?.linkProperties
             }
         }
-        if (capabilities != null) observation.capabilities = capabilities
-        if (linkProperties != null) observation.linkProperties = linkProperties
-        if (remove) observations.remove(network)
+        if (!remove) {
+            val observation = observations.getOrPut(network) { Observation() }
+            if (capabilities != null) observation.capabilities = capabilities
+            if (linkProperties != null) observation.linkProperties = linkProperties
+        } else {
+            observations.remove(network)
+            if (defaultNetwork == network) defaultNetwork = null
+        }
         publish()
     }
 
@@ -194,13 +307,18 @@ internal class PhysicalNetworkMonitor(
             activeTransport = bound.transport
             activeUsable = activeObservation?.usable == true
         } else {
-            activeNetwork = runCatching { connectivity?.activeNetwork }.getOrNull()
+            activeNetwork = defaultNetwork
             activeObservation = activeNetwork?.let(observations::get)
             activeTransport = activeObservation?.takeIf { it.usable }?.transport()
             activeUsable = activeObservation?.usable == true
         }
-        val wifiRead = if (activeTransport == PhysicalTransport.WIFI) {
-            client.read()
+        val wifiRead = if (requiresWifiIdentity && activeTransport == PhysicalTransport.WIFI) {
+            // Scope the identity to the active physical Network's capabilities. On
+            // API 29+ this is the WifiInfo belonging to that exact connection, so a
+            // secondary Wi-Fi or an Ethernet underlay can never be described with
+            // another interface's SSID. Reads are skipped entirely while trusted
+            // Wi-Fi is off, so location-sensitive fields are not requested needlessly.
+            client.read(activeObservation?.capabilities)
         } else {
             null
         }
@@ -224,11 +342,16 @@ internal class PhysicalNetworkMonitor(
     }
 }
 
-/** Small seam so monitors can be tested without touching `WifiManager`. */
+/**
+ * Small seam so monitors can be tested without touching `WifiManager`. The
+ * capabilities belong to the active physical `Network`, so the identity can be
+ * scoped to the underlay rather than read process-wide.
+ */
 internal fun interface WifiIdentityReaderClient {
-    fun read(): WifiIdentityRead
+    fun read(capabilities: NetworkCapabilities?): WifiIdentityRead
 }
 
 private class AndroidWifiIdentityClient(private val context: Context) : WifiIdentityReaderClient {
-    override fun read(): WifiIdentityRead = WifiIdentityReader.read(context)
+    override fun read(capabilities: NetworkCapabilities?): WifiIdentityRead =
+        WifiIdentityReader.read(context, capabilities)
 }

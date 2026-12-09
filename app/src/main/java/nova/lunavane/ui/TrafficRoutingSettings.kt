@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,7 @@ import nova.lunavane.InstalledApplication
 import nova.lunavane.InstalledApplicationList
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
+import nova.lunavane.TrafficRoutingJsonCodec
 import nova.lunavane.TunnelUiState
 import nova.lunavane.ui.components.SectionCard
 import nova.lunavane.vpn.ApplicationRoutingConfig
@@ -67,26 +69,48 @@ import nova.lunavane.vpn.normalizeIpAddress
 import nova.lunavane.vpn.normalizeTrafficNetworkId
 import java.util.UUID
 
+private val trafficRoutingDraftSaver: Saver<TrafficRoutingConfig, String> = Saver(
+    save = { TrafficRoutingJsonCodec.encode(it) },
+    restore = { TrafficRoutingJsonCodec.decode(it) },
+)
+
+/** Package names are a Set in the model but an ArrayList is what the Bundle holds. */
+private val selectedPackagesSaver: Saver<Set<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toSet() },
+)
+
 @Composable
 internal fun TrafficRoutingSettingsScreen(
     config: TrafficRoutingConfig,
     profiles: List<SavedNetwork>,
     tunnelState: TunnelUiState,
     installedApplications: InstalledApplicationList,
+    applying: Boolean,
+    applyFailed: Boolean,
     onReloadApplications: () -> Unit,
     onSave: (TrafficRoutingConfig) -> Boolean,
 ) {
-    var draft by remember(config) { mutableStateOf(config) }
+    // The draft survives an Activity recreation (rotation, dark-mode change). Saving
+    // it through the same JSON codec used on disk also keeps the stored and edited
+    // shapes identical. A new persisted config resets the draft.
+    var draft by rememberSaveable(config, stateSaver = trafficRoutingDraftSaver) {
+        mutableStateOf(config)
+    }
     var showingApplications by rememberSaveable { mutableStateOf(false) }
     var routeDestination by rememberSaveable { mutableStateOf("") }
     var routeNetwork by rememberSaveable { mutableStateOf("") }
     var routeNextHop by rememberSaveable { mutableStateOf("") }
     var exclusionInput by rememberSaveable { mutableStateOf("") }
-    var dnsServersInput by remember(config.dns.customServers) {
+    var dnsServersInput by rememberSaveable(config.dns.customServers) {
         mutableStateOf(config.dns.customServers.joinToString(", "))
     }
-    var dnsDomainInput by remember(config.dns.customDomain) { mutableStateOf(config.dns.customDomain) }
-    var mtuInput by remember(config.mtuUpperBound) { mutableStateOf(config.mtuUpperBound?.toString().orEmpty()) }
+    var dnsDomainInput by rememberSaveable(config.dns.customDomain) {
+        mutableStateOf(config.dns.customDomain)
+    }
+    var mtuInput by rememberSaveable(config.mtuUpperBound) {
+        mutableStateOf(config.mtuUpperBound?.toString().orEmpty())
+    }
     var mtuInputError by rememberSaveable(config.mtuUpperBound) { mutableStateOf(false) }
     var inputError by rememberSaveable { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
@@ -473,10 +497,22 @@ internal fun TrafficRoutingSettingsScreen(
         }
 
         item {
-            if (saved) Text(stringResource(R.string.traffic_saved), color = MaterialTheme.colorScheme.primary)
+            when {
+                // Saved and applied are distinct: the persisted draft reaches the live
+                // session only after the service acknowledges the sync.
+                applyFailed -> Text(
+                    stringResource(R.string.traffic_apply_failed),
+                    color = MaterialTheme.colorScheme.error,
+                )
+                applying -> Text(
+                    stringResource(R.string.traffic_applying),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                saved -> Text(stringResource(R.string.traffic_saved), color = MaterialTheme.colorScheme.primary)
+            }
             Button(
                 onClick = { saved = onSave(draft) },
-                enabled = !mtuInputError,
+                enabled = !mtuInputError && !applying,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.action_save))
@@ -494,7 +530,9 @@ internal fun ApplicationSelectionScreen(
     onBack: () -> Unit,
     onSave: (ApplicationRoutingConfig) -> Boolean,
 ) {
-    var selected by remember(config) { mutableStateOf(config.packages) }
+    var selected by rememberSaveable(config, stateSaver = selectedPackagesSaver) {
+        mutableStateOf(config.packages)
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var systemFilter by rememberSaveable { mutableStateOf("ALL") }

@@ -11,6 +11,7 @@
     <string name="action_connect">连接</string>
     <string name="action_disconnect">断开连接</string>
     <string name="action_retry">重试</string>
+    <string name="action_cancel_connect">取消连接</string>
     <string name="action_add_network">添加网络</string>
     <string name="action_manage_networks">管理网络</string>
     <string name="action_open_diagnostics">查看诊断</string>
@@ -113,6 +114,8 @@
     <string name="traffic_mtu_automatic">自动</string>
     <string name="traffic_mtu_summary">最终 MTU 不会高于所有已接受控制器 MTU 中的最小值。若上限低于 IPv6 最小值，将停用 IPv6，不会擅自提高上限。</string>
     <string name="traffic_saved">流量分流设置已保存。</string>
+    <string name="traffic_applying">已保存，正在应用到当前会话…</string>
+    <string name="traffic_apply_failed">已保存，但当前会话未能应用这些设置。在下一次成功同步前，它仍沿用之前的转发策略。</string>
     <string name="traffic_validation_invalid_cidr">请输入有效的 IPv4 或 IPv6 CIDR。</string>
     <string name="traffic_validation_saved_network">请选择一个已保存的网络。</string>
     <string name="traffic_validation_invalid_gateway">请输入字面格式的单播下一跳地址。</string>
@@ -755,8 +758,10 @@
     <string name="automation_trigger_stability">稳定计时器</string>
     <string name="automation_trigger_timeout">命令超时</string>
     <string name="automation_trigger_failure">命令失败</string>
+    <string name="automation_trigger_retry">有限次重试</string>
     <string name="automation_trigger_manual_connect">手动连接</string>
     <string name="automation_trigger_manual_disconnect">手动断开</string>
+    <string name="automation_trigger_cancel_connect">取消连接</string>
     <string name="automation_trigger_pause">暂停</string>
     <string name="automation_trigger_resume">恢复</string>
     <string name="automation_trigger_boot">开机</string>
@@ -764,8 +769,10 @@
     <string name="automation_trigger_initial">初始</string>
     <string name="home_automation_suspended_title">可信 Wi-Fi</string>
     <string name="home_automation_suspended_body">当前网络可信，VPN 已停止。离开此网络后会自动重新连接。</string>
+    <string name="home_automation_suspended_manual_body">当前网络可信，VPN 会保持停止，直到你再次连接。</string>
     <string name="home_automation_paused_title">自动化已暂停</string>
     <string name="home_automation_paused_body">手动断开已暂停自动连接，直到下次开机或你再次连接。</string>
+    <string name="home_automation_explicit_paused_body">自动化会保持暂停，直到你恢复。手动连接仍然可用。</string>
     <string name="home_automation_waiting_network_title">等待网络</string>
     <string name="home_automation_waiting_network_body">当可用的物理网络承载流量后，自动化会建立连接。</string>
     <string name="home_automation_waiting_permission_title">需要 VPN 授权</string>
@@ -783,6 +790,8 @@
     <string name="tile_subtitle_paused">自动化已暂停</string>
     <string name="tile_subtitle_trusted_wifi">可信 Wi-Fi：已暂停</string>
     <string name="tile_subtitle_waiting_network">等待网络</string>
+    <string name="tile_subtitle_connecting">正在连接</string>
+    <string name="tile_subtitle_error">连接失败</string>
     <string name="automation_pause_none">未暂停</string>
     <string name="automation_pause_until_boot">暂停至下次开机（手动断开）</string>
     <string name="automation_pause_explicit">暂停直到你恢复自动化</string>

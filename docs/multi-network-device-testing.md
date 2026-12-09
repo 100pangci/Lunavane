@@ -22,6 +22,10 @@
 | v0.13.0 Android Lint | 通过 | 0 错误，69 条警告；`app/build/reports/lint-results-debug.html` |
 | v0.13.0 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
 | v0.13.0 真机 / 模拟器 | 未执行 | `adb devices -l` 未列出设备；连接自动化、权限与厂商后台限制仍待设备验收 |
+| 发布前加固 JVM 单元测试 | 通过 | 27 个测试类、251 个用例，0 失败、0 错误、0 跳过；`app/build/reports/tests/testDebugUnitTest/index.html` |
+| 发布前加固 Android Lint | 通过 | 0 错误，71 条警告（均为既有类别：UnusedResources/UseKtx/PluralsCandidate 等）；`app/build/reports/lint-results-debug.html` |
+| 发布前加固 Debug APK | 通过 | `:app:assembleDebug`；`app/build/outputs/apk/debug/app-debug.apk` |
+| 发布前加固真机 / 模拟器 | 未执行 | 静态审查与 JVM 测试不代表 TUN、VPN 授权、后台限制、LAN 前缀或路由 fail-closed 已在设备通过 |
 
 项目文档指定的构建基线为 JDK 17 和 Android SDK Platform 36、NDK `28.0.13004108`、CMake `3.22.1`；本次本地 Gradle 验证由 JDK 21 运行。JVM 覆盖迁移、路由与冲突、ARP/NDP 隔离、成员差量与恢复重放、UI 状态、会话门控、TUN 规格比较、包预算及基础设施/启动策略；不替代下面的设备用例。
 
@@ -186,6 +190,18 @@
 2. 启停自动化前后，单 Core、统一 TUN、多网络成员和底网完整恢复行为与 v0.12.0 一致。
 3. 自动化全关且 VPN 停止时前台服务、监听器和通知都已释放。
 4. 应用过滤、自定义路由、DNS/MTU 与配置导入导出不受自动化状态影响。
+
+### 19. 发布前加固：路由 fail-closed 与物理 LAN
+
+1. 在 API 26–32 上用大量排除前缀或应用策略变化制造路由超限；确认不安装部分路由，旧接口仍运行期间访问被新计划禁止的目的地（排除前缀、已移出策略的应用）时包被丢弃，而不是被旧路由静默放行；诊断显示 `Configuration error` 与 `lastError`，调用方的 SYNC 等待以失败结束。
+2. 在 API 33+ 让 `VpnService.Builder` 拒绝新接口（可用极限排除或受控测试构建）；确认与第 1 项相同的受约束转发和明确失败，且不扩大捕获范围。
+3. 活动会话中修改应用过滤并故意令新接口建立失败；确认服务直接关闭旧接口（fail closed），不为已移出策略的应用继续转发，UI 显示“已保存但未应用”而非成功。
+4. 开启物理 LAN 排除，在活动底网不变时连接/断开次要 Wi-Fi 或 Ethernet 接口；确认排除前缀随当前观测更新、旧前缀不残留，诊断/日志显示仅 TUN 重算，ZeroTier Core 与 Node ID 未重建。
+5. 在多个 Wi-Fi/Ethernet 快速切换时检查 LAN 观察结果：过期的网络回调不得覆盖较新的前缀快照；确认排除集合与当前接口一致。
+6. 路由失败后网络恢复，点首页重试或磁贴；确认发出完整会话重启并获得新的路由计划，而不是一次无效同步。
+7. 路由数量超限的同时修改应用允许/拒绝列表（例如先保存黑名单再改为白名单并加入大量自定义路由）；确认旧接口被关闭而不是在旧应用集合上继续转发，UI/诊断显示策略应用失败，恢复可安装计划后重新建立接口。
+8. 连续保存两次流量策略并让第一次的路由规划延迟失败；确认失败结果归属第一次的请求 ID 与错误消息，不会结束或误标第二次保存，也不会把旧错误挂到新请求上。
+9. 开启物理 LAN 排除后，以脚本/飞行模式快速交替连接两个 Wi-Fi 或 Ethernet，并同时触发成员同步；确认每次 TUN 规划使用的 LAN 前缀与 routingRevision 属于同一份快照，旧前缀不会在后续计划中复活，Core/Node ID 不重建。
 
 ## 记录模板
 

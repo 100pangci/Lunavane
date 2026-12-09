@@ -47,6 +47,7 @@ import nova.lunavane.BootStartupNotice
 import nova.lunavane.R
 import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
+import nova.lunavane.automation.AutomationPause
 import nova.lunavane.automation.AutomationPhase
 import nova.lunavane.automation.AutomationReason
 import nova.lunavane.automation.AutomationState
@@ -69,9 +70,11 @@ internal fun HomeScreen(
     profiles: List<SavedNetwork>,
     enabledNetworkIds: Set<String>,
     actionPending: Boolean,
+    connectPending: Boolean,
     permissionDenied: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onCancelConnect: () -> Unit,
     onSetNetworkEnabled: (String, Boolean) -> Unit,
     onRetryNetwork: (String) -> Unit,
     onOpenNetworks: () -> Unit,
@@ -121,9 +124,23 @@ internal fun HomeScreen(
     }
     val automationBody: String? = when {
         automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
-            stringResource(R.string.home_automation_suspended_body)
+            stringResource(
+                if (automationState.recoveryPending) {
+                    R.string.home_automation_suspended_body
+                } else {
+                    // A hold without a recovery intent must not promise an automatic
+                    // reconnect that will never happen.
+                    R.string.home_automation_suspended_manual_body
+                },
+            )
         automationState.phase == AutomationPhase.PAUSED_BY_USER ->
-            stringResource(R.string.home_automation_paused_body)
+            stringResource(
+                if (automationState.pause == AutomationPause.EXPLICIT) {
+                    R.string.home_automation_explicit_paused_body
+                } else {
+                    R.string.home_automation_paused_body
+                },
+            )
         automationState.phase == AutomationPhase.WAITING_FOR_NETWORK ->
             stringResource(R.string.home_automation_waiting_network_body)
         automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION ->
@@ -221,6 +238,14 @@ internal fun HomeScreen(
                     }
                 }
 
+                if (connectPending) {
+                    // The power button is disabled while a request is pending; this is
+                    // the explicit way to stop waiting for a network or the service.
+                    TextButton(onClick = onCancelConnect) {
+                        Text(stringResource(R.string.action_cancel_connect))
+                    }
+                }
+
                 if (state.tunnelActive && automationState.reason == AutomationReason.MOBILE_DATA_ACTIVE) {
                     Text(
                         text = stringResource(R.string.home_automation_mobile_notice),
@@ -256,7 +281,13 @@ internal fun HomeScreen(
                     // this is an intentional hold, not a failure and not a manual stop.
                     PromptCard(
                         title = stringResource(R.string.home_automation_suspended_title),
-                        body = stringResource(R.string.home_automation_suspended_body),
+                        body = stringResource(
+                            if (automationState.recoveryPending) {
+                                R.string.home_automation_suspended_body
+                            } else {
+                                R.string.home_automation_suspended_manual_body
+                            },
+                        ),
                         actionLabel = stringResource(R.string.action_open_diagnostics),
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -265,7 +296,13 @@ internal fun HomeScreen(
                 } else if (automationState.phase == AutomationPhase.PAUSED_BY_USER) {
                     PromptCard(
                         title = stringResource(R.string.home_automation_paused_title),
-                        body = stringResource(R.string.home_automation_paused_body),
+                        body = stringResource(
+                            if (automationState.pause == AutomationPause.EXPLICIT) {
+                                R.string.home_automation_explicit_paused_body
+                            } else {
+                                R.string.home_automation_paused_body
+                            },
+                        ),
                         actionLabel = stringResource(R.string.automation_resume),
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -364,11 +401,19 @@ internal fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.home_error_hint),
+                                text = state.lastError ?: stringResource(R.string.home_error_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            TextButton(onClick = onOpenDiagnostics) {
-                                Text(stringResource(R.string.action_open_diagnostics))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = onConnect,
+                                    enabled = !actionPending,
+                                ) {
+                                    Text(stringResource(R.string.action_retry))
+                                }
+                                TextButton(onClick = onOpenDiagnostics) {
+                                    Text(stringResource(R.string.action_open_diagnostics))
+                                }
                             }
                         }
                     }

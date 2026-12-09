@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import nova.lunavane.MainActivity
 import nova.lunavane.R
 import nova.lunavane.TunnelState
+import nova.lunavane.hasConnectionError
+import nova.lunavane.vpn.NetworkRecoveryPhase
 
 /**
  * Quick Settings tile for the connection automation and the manual session.
@@ -54,16 +56,24 @@ internal class ConnectionAutomationTileService : TileService() {
     override fun onClick() {
         val active = ConnectionAutomationRuntime.ensureStarted(this)
         val state = active.currentState
+        val tunnel = TunnelState.state.value
         when {
             !vpnAuthorized() -> openApp()
-            vpnRunning() -> active.manualDisconnect()
+            // A running-but-failed session is retried through the controller, which
+            // rebuilds Core/TUN/underlay instead of leaving the failure in place.
+            tunnel.hasConnectionError() -> active.manualConnect()
+            tunnel.tunnelActive -> active.manualDisconnect()
             else -> active.manualConnect()
         }.also {
             render(active.currentState)
         }
     }
 
-    private fun vpnRunning(): Boolean = TunnelState.state.value.tunnelActive
+    private fun failureStatus(): Boolean {
+        val tunnel = TunnelState.state.value
+        return tunnel.hasConnectionError() ||
+            (tunnel.tunnelActive && tunnel.recoveryPhase == NetworkRecoveryPhase.EXHAUSTED)
+    }
 
     private fun vpnAuthorized(): Boolean = runCatching { VpnService.prepare(this) == null }
         .getOrDefault(false)
@@ -89,15 +99,22 @@ internal class ConnectionAutomationTileService : TileService() {
 
     private fun render(state: AutomationState) {
         val tile = qsTile ?: return
-        val running = TunnelState.state.value.tunnelActive
+        val tunnel = TunnelState.state.value
+        // "The service exists" is not "connected": a session that failed or is still
+        // starting must not make the tile claim success.
+        val failed = failureStatus()
+        val connected = tunnel.tunnelActive && !failed && tunnel.nodeReady
+        val connecting = tunnel.tunnelActive && !failed && !connected
         val subtitle = when {
             !vpnAuthorized() -> getString(R.string.tile_subtitle_authorization)
             state.pausedByUser -> getString(R.string.tile_subtitle_paused)
             state.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
                 getString(R.string.tile_subtitle_trusted_wifi)
+            failed -> getString(R.string.tile_subtitle_error)
             state.phase == AutomationPhase.WAITING_FOR_NETWORK ->
                 getString(R.string.tile_subtitle_waiting_network)
-            running -> getString(R.string.tile_subtitle_connected)
+            connecting -> getString(R.string.tile_subtitle_connecting)
+            connected -> getString(R.string.tile_subtitle_connected)
             else -> getString(R.string.tile_subtitle_disconnected)
         }
         // Tile#setSubtitle exists from Android 10; on older releases the label alone
@@ -105,13 +122,13 @@ internal class ConnectionAutomationTileService : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = subtitle
         } else {
-            tile.label = if (running) {
+            tile.label = if (connected) {
                 getString(R.string.tile_label_state_connected)
             } else {
                 getString(R.string.tile_label_state_disconnected)
             }
         }
-        tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.updateTile()
     }
 }

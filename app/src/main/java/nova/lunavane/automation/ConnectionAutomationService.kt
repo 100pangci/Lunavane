@@ -14,6 +14,7 @@ import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +24,6 @@ import kotlinx.coroutines.launch
 import nova.lunavane.DiagnosticLog
 import nova.lunavane.MainActivity
 import nova.lunavane.R
-import nova.lunavane.TunnelState
 
 /**
  * Keeps exactly one physical-network listener alive while connection automation
@@ -77,15 +77,29 @@ internal class ConnectionAutomationService : Service() {
         // Show a notification immediately; the flow renders the accurate text next.
         if (!foregroundStarted) {
             val state = ConnectionAutomationRuntime.controller(this).currentState
-            promote(notification(state), chooseForegroundType(state))
+            if (!promote(notification(state), chooseForegroundType(state))) {
+                ConnectionAutomationRuntime.notifyListenerBlocked(
+                    "Android refused to promote the automation foreground service",
+                )
+                running.set(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ConnectionAutomationRuntime.notifyListenerReady()
         }
+        running.set(true)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        running.set(false)
+        startRequested.set(false)
         AutomationAppVisibility.removeListener(onVisibilityChanged)
         scope.cancel()
-        ConnectionAutomationRuntime.controller(this).shutdown()
+        // Never reset the controller here: a destroy of the listener service must not
+        // discard a pause, an in-flight VPN command or the recovery intent. Detach
+        // only the monitor that depended on this service.
+        ConnectionAutomationRuntime.notifyAutomationServiceDestroyed()
         super.onDestroy()
     }
 
@@ -109,12 +123,25 @@ internal class ConnectionAutomationService : Service() {
         lastRenderedSignature = signature
         val notification = notification(state)
         if (!foregroundStarted) {
-            promote(notification, desiredType)
+            if (!promote(notification, desiredType)) {
+                ConnectionAutomationRuntime.notifyListenerBlocked(
+                    "Android refused to promote the automation foreground service",
+                )
+                stopSelf()
+                return
+            }
+            ConnectionAutomationRuntime.notifyListenerReady()
         } else if (desiredType != foregroundType) {
             // Turning trusted Wi-Fi on or off changes whether the service needs the
             // `location` type. Declaring it again is how a running foreground service
             // changes its type; a refusal is reported, never retried in a loop.
-            promote(notification, desiredType)
+            if (!promote(notification, desiredType)) {
+                ConnectionAutomationRuntime.notifyListenerBlocked(
+                    "Android refused to update the automation foreground service type",
+                )
+                stopSelf()
+                return
+            }
         } else {
             getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, notification)
@@ -139,24 +166,33 @@ internal class ConnectionAutomationService : Service() {
             locationTypeActive = AutomationForegroundServiceType.includesLocation(foregroundType),
         )
 
-    private fun promote(notification: Notification, desired: Int) {
+    /**
+     * Promotes the service and returns whether a foreground notification was really
+     * installed. `foregroundStarted` is set only on success: a refused promotion
+     * must never make the controller believe the listener is running.
+     */
+    private fun promote(notification: Notification, desired: Int): Boolean {
         // A `location` service cannot be created from the background without "all
         // the time" location (Android 14+). Falling back to the base type keeps the
         // listener alive; the identity is then unknown off-foreground, exactly as
         // when background location is denied, and never trusted by mistake.
-        val applied = runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, desired)
-        }.isSuccess
-        foregroundType = if (applied) {
-            desired
-        } else {
-            val base = AutomationForegroundServiceType.base(Build.VERSION.SDK_INT)
-            if (desired != base) {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, base)
-            }
-            base
+        if (runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, desired)
+            }.isSuccess
+        ) {
+            foregroundType = desired
+            foregroundStarted = true
+            return true
         }
+        val base = AutomationForegroundServiceType.base(Build.VERSION.SDK_INT)
+        if (desired == base) return false
+        val fallback = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, base)
+        }.isSuccess
+        if (!fallback) return false
+        foregroundType = base
         foregroundStarted = true
+        return true
     }
 
     private fun notification(state: AutomationState): Notification {
@@ -233,22 +269,40 @@ internal class ConnectionAutomationService : Service() {
         const val ACTION_PAUSE = "nova.lunavane.automation.PAUSE"
         const val ACTION_RESUME = "nova.lunavane.automation.RESUME"
 
-        /** Starts the service; a platform refusal is surfaced, never retried in a loop. */
-        fun ensureRunning(context: Context) {
+        /** True from a successful onStartCommand promotion until onDestroy. */
+        private val running = AtomicBoolean(false)
+
+        /**
+         * True between issuing the start and the service reporting back. This makes
+         * repeated state changes idempotent instead of enqueueing a burst of start
+         * commands before the first one has even reached onStartCommand.
+         */
+        private val startRequested = AtomicBoolean(false)
+
+        /**
+         * Ensures the listener service exists. Returns false when Android refused the
+         * start; the caller reports that once instead of retrying in a loop.
+         */
+        fun ensureRunning(context: Context): Boolean {
+            if (running.get()) return true
+            if (!startRequested.compareAndSet(false, true)) return true
             val intent = Intent(context, ConnectionAutomationService::class.java)
                 .setAction(ACTION_START)
-            runCatching { ContextCompat.startForegroundService(context, intent) }
+            return runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { exception ->
+                    startRequested.set(false)
                     val message = exception.message ?: exception.javaClass.simpleName
-                    TunnelState.update { it.copy(automationListenerBlocked = message) }
+                    ConnectionAutomationRuntime.notifyListenerBlocked(message)
                     DiagnosticLog.append("Background automation listening is unavailable: $message")
                 }
+                .isSuccess
         }
 
         /** Stops the service only if nothing still needs the monitor. */
         fun stopIfIdle(context: Context) {
             val controller = ConnectionAutomationRuntime.controller(context)
             if (controller.currentState.requiresMonitor) return
+            startRequested.set(false)
             runCatching {
                 context.stopService(Intent(context, ConnectionAutomationService::class.java))
             }

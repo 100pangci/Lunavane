@@ -11,6 +11,7 @@
     <string name="action_connect">Connect</string>
     <string name="action_disconnect">Disconnect</string>
     <string name="action_retry">Retry</string>
+    <string name="action_cancel_connect">Cancel connection</string>
     <string name="action_add_network">Add network</string>
     <string name="action_manage_networks">Manage networks</string>
     <string name="action_open_diagnostics">View diagnostics</string>
@@ -113,6 +114,8 @@
     <string name="traffic_mtu_automatic">Automatic</string>
     <string name="traffic_mtu_summary">The final MTU never exceeds the lowest accepted controller MTU. A value below the IPv6 minimum suppresses IPv6 instead of raising the limit.</string>
     <string name="traffic_saved">Traffic-routing settings saved.</string>
+    <string name="traffic_applying">Saved. Applying to the active session…</string>
+    <string name="traffic_apply_failed">Saved, but the active session could not apply these settings. It stays on its previous routing until the next successful sync.</string>
     <string name="traffic_validation_invalid_cidr">Enter a valid IPv4 or IPv6 CIDR.</string>
     <string name="traffic_validation_saved_network">Choose a saved network.</string>
     <string name="traffic_validation_invalid_gateway">Enter a literal unicast next-hop address.</string>
@@ -765,8 +768,10 @@
     <string name="automation_trigger_stability">Stability timer</string>
     <string name="automation_trigger_timeout">Command timeout</string>
     <string name="automation_trigger_failure">Command failed</string>
+    <string name="automation_trigger_retry">Bounded retry</string>
     <string name="automation_trigger_manual_connect">Manual connect</string>
     <string name="automation_trigger_manual_disconnect">Manual disconnect</string>
+    <string name="automation_trigger_cancel_connect">Connect cancelled</string>
     <string name="automation_trigger_pause">Pause</string>
     <string name="automation_trigger_resume">Resume</string>
     <string name="automation_trigger_boot">Boot</string>
@@ -774,8 +779,10 @@
     <string name="automation_trigger_initial">Initial</string>
     <string name="home_automation_suspended_title">Trusted Wi-Fi</string>
     <string name="home_automation_suspended_body">The VPN is stopped here. Leaving this network reconnects automatically.</string>
+    <string name="home_automation_suspended_manual_body">The VPN stays stopped on this trusted network until you connect again.</string>
     <string name="home_automation_paused_title">Automation paused</string>
     <string name="home_automation_paused_body">Manual disconnect paused automatic connections until the next boot, or until you connect again.</string>
+    <string name="home_automation_explicit_paused_body">Automation is paused until you resume it. Your manual session still works.</string>
     <string name="home_automation_waiting_network_title">Waiting for a network</string>
     <string name="home_automation_waiting_network_body">Automation will connect once a usable physical network carries traffic.</string>
     <string name="home_automation_waiting_permission_title">VPN authorization needed</string>
@@ -793,6 +800,8 @@
     <string name="tile_subtitle_paused">Automation paused</string>
     <string name="tile_subtitle_trusted_wifi">Trusted Wi-Fi: suspended</string>
     <string name="tile_subtitle_waiting_network">Waiting for network</string>
+    <string name="tile_subtitle_connecting">Connecting</string>
+    <string name="tile_subtitle_error">Connection failed</string>
     <string name="automation_pause_none">Not paused</string>
     <string name="automation_pause_until_boot">Paused until the next boot (manual disconnect)</string>
     <string name="automation_pause_explicit">Paused until you resume</string>
