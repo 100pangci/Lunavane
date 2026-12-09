@@ -75,7 +75,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish GitHub Release
+    name: Create draft GitHub Release
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -93,7 +93,7 @@ jobs:
         with:
           name: lunavane-release
           path: release-assets
-      - name: Check version order and publish
+      - name: Check version order and create draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -115,7 +115,7 @@ jobs:
             fi
           done <<< "$tags"
           (cd release-assets && sha256sum --check SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Lunavane $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "Lunavane $GITHUB_REF_NAME" \
             "release-assets/Lunavane-$GITHUB_REF_NAME.apk" \
             "release-assets/Lunavane-$GITHUB_REF_NAME.aab" \
             release-assets/SHA256SUMS THIRD_PARTY_NOTICES.md
