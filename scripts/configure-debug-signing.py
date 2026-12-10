@@ -56,8 +56,8 @@ def main():
                 raise SystemExit("Passwords do not match.")
         except GetPassWarning:
             raise SystemExit("Cannot securely prompt for a password in this terminal.") from None
-    if len(password) < 12:
-        raise SystemExit("Use a strong password of at least 12 characters.")
+    if len(password) < 10:
+        raise SystemExit("Use a strong password of at least 10 characters.")
 
     password_name = "LUNAVANE_KEYTOOL_PASSWORD"
     env = dict(os.environ, **{password_name: password})
