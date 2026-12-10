@@ -31,6 +31,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,6 +70,7 @@ internal enum class AppTab {
     DIAGNOSTICS,
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LunavaneApp(
     state: TunnelUiState,
@@ -157,11 +161,7 @@ internal fun LunavaneApp(
         if (settingsPage == SettingsPage.ROOT) {
             settingsOpen = false
         } else {
-            settingsPage = when (settingsPage) {
-                SettingsPage.LICENSES -> SettingsPage.ABOUT
-                SettingsPage.ROUTE_RULES -> SettingsPage.TRAFFIC_ROUTING
-                else -> SettingsPage.ROOT
-            }
+            settingsPage = settingsPage.parent()
         }
     }
 
@@ -178,12 +178,18 @@ internal fun LunavaneApp(
         ShellDestination.Tab(tab)
     }
 
+    val settingsRootScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val isSettingsRoot = settingsOpen && settingsPage == SettingsPage.ROOT
+
     Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
+        modifier = Modifier.fillMaxSize().imePadding().then(
+            if (isSettingsRoot) Modifier.nestedScroll(settingsRootScroll.nestedScrollConnection) else Modifier,
+        ),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             ShellTopBar(
                 destination = destination,
+                settingsRootScroll = settingsRootScroll,
                 onBack = ::leaveSettings,
                 onOpenSettings = {
                     settingsPage = SettingsPage.ROOT
@@ -366,6 +372,7 @@ internal fun LunavaneApp(
 @Composable
 private fun ShellTopBar(
     destination: ShellDestination,
+    settingsRootScroll: TopAppBarScrollBehavior,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -395,6 +402,9 @@ private fun ShellTopBar(
             showSettings = false
             title = when (destination.page) {
                 SettingsPage.ROOT -> stringResource(R.string.settings_title)
+                SettingsPage.APPEARANCE -> stringResource(R.string.settings_appearance)
+                SettingsPage.BOOT -> stringResource(R.string.boot_settings_title)
+                SettingsPage.AUTOMATION -> stringResource(R.string.automation_settings_title)
                 SettingsPage.ABOUT -> stringResource(R.string.about_title)
                 SettingsPage.LICENSES -> stringResource(R.string.licenses_title)
                 SettingsPage.ROUTE_RULES -> stringResource(R.string.networks_route_rules_title)
@@ -403,6 +413,19 @@ private fun ShellTopBar(
                 SettingsPage.TRUSTED_WIFI -> stringResource(R.string.automation_trusted_wifi_page_title)
             }
         }
+    }
+
+    if (destination is ShellDestination.Settings && destination.page == SettingsPage.ROOT) {
+        LargeTopAppBar(
+            title = { Text(title) },
+            navigationIcon = { navigationIcon?.invoke() },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            scrollBehavior = settingsRootScroll,
+        )
+        return
     }
 
     TopAppBar(

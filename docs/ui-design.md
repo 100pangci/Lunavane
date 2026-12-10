@@ -3,8 +3,8 @@
 Design direction: a calm, precise native Android network utility. Preserve the existing Material 3 color system, system font and dynamic color; let real connection state, not ornamental surfaces, be the focal point.
 
 - Center the empty home state and idle connection control in the available content viewport, not relative to the whole physical display. The app bar and bottom navigation have their own layout regions. Show one headline, one explanation and one primary action.
-- Prefer whitespace and section headings to repeated large cards. Use compact cards for network entries and separate surfaces for runtime information. Keep settings groups flat, with dividers only between related rows.
-- Shared 16dp horizontal / 12dp vertical content rhythm, maximum content width, consistent title/body/label sizes, neutral surfaces and semantic status colors. Use 48dp touch targets. Long addresses and large font scales reflow to stacked label/value rows.
+- Prefer whitespace and section headings to repeated large cards. Use compact cards for network entries and separate surfaces for runtime information. Keep the settings overview flat and spacious, with no row-by-row dividers. Group network/connection and app preferences; show current values and open the detailed appearance, boot, automation, routing, configuration and About pages on demand.
+- Shared 16dp horizontal / 12dp vertical content rhythm on operational screens. Settings uses its own 24dp preference inset, 72–84dp minimum row heights, 16dp vertical padding, 28dp group gaps, and 20dp editor spacing. Keep maximum content width, consistent title/body/label sizes, neutral surfaces and semantic status colors. Use 48dp touch targets. Long addresses and large font scales reflow to stacked label/value rows.
 - Network list and session/peer inspection are separate views. Network details open from the entry; overflow actions are anchored to their button. Moon Orbit is a dialog rather than an always-visible form. Diagnostics and traffic routing have independent tabs and scroll states. Saving a routing policy or app selection remains reachable without scrolling to the top.
 - Keep existing VPN, configuration, automation, permissions and routing semantics. Do not invent status or imply a route exists before installation.
 
@@ -15,7 +15,7 @@ Verify at 320, 360 and 411dp widths; landscape and tablet; dark/light and dynami
 - Home: fresh install, saved but disabled, idle, connecting/cancel, authorized, failed, trusted-Wi-Fi suspension, paused, boot and permission notices.
 - Networks: add, rename, delete, reorder, enable/disable, retry; details with IPv4/IPv6 and long routes; session and peer paths.
 - Infrastructure: Orbit/Deorbit, offline save, Planet and Moon files, file import/export and confirmation.
-- Settings: theme selection, boot dependency, trusted Wi-Fi permission and editor, routing categories, application selection and persistent save, route rules, configuration import preview/export, About and licenses.
+- Settings: verify spacious preference rows and collapsing large title; navigate into each group and back; theme selection, boot dependency, trusted Wi-Fi permission and editor, routing categories, application selection and persistent save, route rules, configuration import preview/export, About and licenses. Check that long BSSID lists and controller route decisions are collapsed by default and expand independently.
 - Diagnostics: overview, routes/conflicts, log tab, empty log, clear log.
 
-References: [frontend-design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md), [Android adaptive layout](https://developer.android.com/design/ui/mobile/guides/layout-and-content/adapt-layout).
+References: [AOSP settings guidelines](https://source.android.com/docs/core/settings/settings-guidelines), [frontend-design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md), [Android adaptive layout](https://developer.android.com/design/ui/mobile/guides/layout-and-content/adapt-layout).

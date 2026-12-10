@@ -3,6 +3,10 @@ package nova.lunavane.ui
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
@@ -11,7 +15,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import nova.lunavane.ui.components.ScreenContentPadding
 import nova.lunavane.ui.components.ScreenTabs
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -151,8 +154,8 @@ internal fun TrafficRoutingSettingsScreen(
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             state = listStates[section],
-            contentPadding = ScreenContentPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = SettingsEditorPadding,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
         if (section == 2) {
@@ -207,6 +210,7 @@ internal fun TrafficRoutingSettingsScreen(
         }
         profiles.forEach { profile ->
             item(key = "policy:${profile.networkId}") {
+                var showRouteDecisions by rememberSaveable(profile.networkId) { mutableStateOf(false) }
                 val policy = draft.networkPolicies[profile.networkId] ?: NetworkTrafficPolicy()
                 val runtime = tunnelState.networks[profile.networkId]
                 SectionCard(title = profile.name.ifBlank { profile.networkId }) {
@@ -256,8 +260,13 @@ internal fun TrafficRoutingSettingsScreen(
                     }.distinct().filterNot { it.endsWith("/0") }
                     if (routePrefixes.isNotEmpty()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text(stringResource(R.string.traffic_controller_route_decisions), style = MaterialTheme.typography.titleSmall)
-                        routePrefixes.forEach { cidr ->
+                        SettingsDisclosure(
+                            title = stringResource(R.string.traffic_controller_route_decisions),
+                            summary = stringResource(R.string.settings_route_count, routePrefixes.size),
+                            expanded = showRouteDecisions,
+                            onToggle = { showRouteDecisions = !showRouteDecisions },
+                        )
+                        if (showRouteDecisions) routePrefixes.forEach { cidr ->
                             ManagedRouteDecisionRow(
                                 cidr = cidr,
                                 decision = policy.managedRouteDecisions[cidr],
@@ -603,8 +612,8 @@ internal fun ApplicationSelectionScreen(
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
     LazyColumn(
         modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = ScreenContentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -817,23 +826,23 @@ private fun DefaultRoutePicker(
 @Composable
 private fun PolicySwitch(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 3.dp),
+        modifier = Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange).heightIn(min = 64.dp).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
 @Composable
 private fun RoutingChoice(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick).heightIn(min = 56.dp).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        RadioButton(selected = selected, onClick = null)
         Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

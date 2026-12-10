@@ -812,4 +812,12 @@
     <string name="infrastructure_world_details">World 详情</string>
     <string name="ui_technical_notes">技术说明</string>
     <string name="ui_export_options">导出选项</string>
+    <string name="settings_connection_group">网络与连接</string>
+    <string name="settings_application_group">应用</string>
+    <string name="settings_boot_off_summary">已关闭</string>
+    <string name="settings_boot_start_summary">开机处理启动事件</string>
+    <string name="settings_boot_connect_summary">开机自动连接已启用的网络</string>
+    <string name="settings_automation_both_summary">移动数据与可信 Wi-Fi</string>
+    <string name="settings_appearance_dynamic_summary">%1$s，动态取色</string>
+    <string name="settings_route_count">%1$d 条路由</string>
 </resources>

@@ -1,7 +1,6 @@
 package nova.lunavane.ui
 
 import nova.lunavane.ui.components.SectionHeader
-import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -137,8 +136,8 @@ internal fun TrustedWifiSettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = ScreenContentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -151,7 +150,7 @@ internal fun TrustedWifiSettingsScreen(
                             role = Role.Switch,
                             onValueChange = onSetTrustedWifiEnabled,
                         )
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
@@ -173,10 +172,10 @@ internal fun TrustedWifiSettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                ClickableRow(
+                SettingsDisclosure(
                     title = stringResource(R.string.ui_technical_notes),
-                    subtitle = stringResource(if (showNotes) R.string.action_collapse else R.string.action_expand),
-                    onClick = { showNotes = !showNotes },
+                    expanded = showNotes,
+                    onToggle = { showNotes = !showNotes },
                 )
                 if (showNotes) {
                 Text(
@@ -325,12 +324,9 @@ internal fun TrustedWifiSettingsScreen(
                 }
             }
         } else {
-            item {
-                SectionCard {
-                    profiles.forEachIndexed { index, profile ->
-                        if (index > 0) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        }
+            profiles.forEach { profile ->
+                item(key = "trusted:${profile.id}") {
+                    SectionCard {
                         TrustedProfileRow(
                             profile = profile,
                             matched = match?.profileId == profile.id,
@@ -399,6 +395,7 @@ private fun TrustedProfileRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showBssids by rememberSaveable(profile.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -414,15 +411,15 @@ private fun TrustedProfileRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (matched) {
-                StatusPill(
-                    text = stringResource(R.string.automation_current_match_trusted, profile.name),
-                    tone = StatusTone.SUCCESS,
-                )
-            }
             Switch(
                 checked = profile.enabled,
                 onCheckedChange = onToggle,
+            )
+        }
+        if (matched) {
+            StatusPill(
+                text = stringResource(R.string.automation_current_match_trusted, profile.name),
+                tone = StatusTone.SUCCESS,
             )
         }
         Text(
@@ -436,15 +433,12 @@ private fun TrustedProfileRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (profile.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID) {
-            Text(
-                text = stringResource(
-                    R.string.automation_profile_bssid_count,
-                    profile.bssids.size,
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            SettingsDisclosure(
+                title = stringResource(R.string.automation_profile_bssid_count, profile.bssids.size),
+                expanded = showBssids,
+                onToggle = { showBssids = !showBssids },
             )
-            profile.bssids.sorted().forEach { bssid ->
+            if (showBssids) profile.bssids.sorted().forEach { bssid ->
                 Text(
                     bssid,
                     style = MaterialTheme.typography.bodySmall,

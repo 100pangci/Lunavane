@@ -1,6 +1,12 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
@@ -69,12 +75,22 @@ import nova.lunavane.ui.components.StatusTone
 
 internal enum class SettingsPage {
     ROOT,
+    APPEARANCE,
+    BOOT,
+    AUTOMATION,
     ABOUT,
     LICENSES,
     ROUTE_RULES,
     TRAFFIC_ROUTING,
     CONFIGURATION,
     TRUSTED_WIFI,
+}
+
+internal fun SettingsPage.parent(): SettingsPage = when (this) {
+    SettingsPage.TRUSTED_WIFI -> SettingsPage.AUTOMATION
+    SettingsPage.ROUTE_RULES -> SettingsPage.TRAFFIC_ROUTING
+    SettingsPage.LICENSES -> SettingsPage.ABOUT
+    else -> SettingsPage.ROOT
 }
 
 @Composable
@@ -130,27 +146,39 @@ internal fun SettingsScreen(
     when (page) {
         SettingsPage.ROOT -> SettingsRoot(
             themeMode = themeMode,
-            dynamicColor = dynamicColor,
-            dynamicColorSupported = dynamicColorSupported,
+            dynamicColor = dynamicColor && dynamicColorSupported,
             bootSettings = bootSettings,
-            bootNotice = bootNotice,
             automationSettings = automationSettings,
             automationState = automationState,
+            onOpenPage = onOpenPage,
+        )
+        SettingsPage.APPEARANCE -> AppearanceSettingsPage(
+            themeMode = themeMode,
+            dynamicColor = dynamicColor,
+            dynamicColorSupported = dynamicColorSupported,
             onThemeModeChange = onThemeModeChange,
             onDynamicColorChange = onDynamicColorChange,
+        )
+        SettingsPage.BOOT -> BootSettingsPage(
+            bootSettings = bootSettings,
+            bootNotice = bootNotice,
             onSetStartOnBoot = onSetStartOnBoot,
             onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
+            onDismissBootNotice = onDismissBootNotice,
+        )
+        SettingsPage.AUTOMATION -> AutomationSettingsPage(
+            automationSettings = automationSettings,
+            automationState = automationState,
             onSetMobileDataAutoConnect = onSetMobileDataAutoConnect,
             onPauseAutomation = onPauseAutomation,
             onResumeAutomation = onResumeAutomation,
-            onDismissBootNotice = onDismissBootNotice,
-            onOpenPage = onOpenPage,
+            onOpenTrustedWifi = { onOpenPage(SettingsPage.TRUSTED_WIFI) },
         )
         SettingsPage.ABOUT -> AboutPage(appVersion = appVersion, onOpenLicenses = { onOpenPage(SettingsPage.LICENSES) })
         SettingsPage.LICENSES -> LicensesPage()
         SettingsPage.ROUTE_RULES -> LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = SettingsEditorPadding,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item {
@@ -207,85 +235,134 @@ internal fun SettingsScreen(
 private fun SettingsRoot(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
-    dynamicColorSupported: Boolean,
     bootSettings: BootStartupSettings,
-    bootNotice: BootStartupNotice?,
     automationSettings: ConnectionAutomationSnapshot,
     automationState: AutomationState,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    onDynamicColorChange: (Boolean) -> Unit,
-    onSetStartOnBoot: (Boolean) -> Unit,
-    onSetAutoConnectOnBoot: (Boolean) -> Unit,
-    onSetMobileDataAutoConnect: (Boolean) -> Unit,
-    onPauseAutomation: () -> Unit,
-    onResumeAutomation: () -> Unit,
-    onDismissBootNotice: () -> Unit,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
-    var themeDialog by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = ScreenContentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    val bootStatus = when {
+        !bootSettings.startOnBoot -> R.string.settings_boot_off_summary
+        bootSettings.autoConnectOnBoot -> R.string.settings_boot_connect_summary
+        else -> R.string.settings_boot_start_summary
+    }
+    val automationStatus = when {
+        automationState.pausedByUser -> stringResource(R.string.automation_phase_user_paused)
+        automationSettings.settings.mobileDataAutoConnect && automationSettings.settings.trustedWifiEnabled ->
+            stringResource(R.string.settings_automation_both_summary)
+        automationSettings.settings.mobileDataAutoConnect -> stringResource(R.string.automation_mobile_data_title)
+        automationSettings.settings.trustedWifiEnabled -> stringResource(R.string.automation_trusted_wifi_title)
+        else -> stringResource(R.string.networks_disabled)
+    }
+    val themeSummary = stringResource(themeMode.labelRes())
+    SettingsList {
         item {
-            SettingsGroup(title = stringResource(R.string.settings_appearance)) {
-                ClickableRow(
-                    title = stringResource(R.string.settings_theme_title),
-                    subtitle = stringResource(themeMode.labelRes()),
-                    onClick = { themeDialog = true },
+            SettingsGroup(title = stringResource(R.string.settings_connection_group)) {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.boot_settings_title),
+                    summary = stringResource(bootStatus),
+                    onClick = { onOpenPage(SettingsPage.BOOT) },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .toggleable(
-                            value = dynamicColor && dynamicColorSupported,
-                            enabled = dynamicColorSupported,
-                            role = Role.Switch,
-                            onValueChange = onDynamicColorChange,
-                        )
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_dynamic_color),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            text = if (dynamicColorSupported) {
-                                stringResource(R.string.settings_dynamic_color_desc)
-                            } else {
-                                stringResource(R.string.settings_dynamic_color_unsupported)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = dynamicColor && dynamicColorSupported,
-                        onCheckedChange = null,
-                        enabled = dynamicColorSupported,
-                    )
-                }
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.automation_settings_title),
+                    summary = automationStatus,
+                    onClick = { onOpenPage(SettingsPage.AUTOMATION) },
+                )
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.traffic_routing_title),
+                    summary = stringResource(R.string.traffic_routing_summary),
+                    onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
+                )
             }
         }
-
         item {
-            SettingsGroup(title = stringResource(R.string.boot_settings_title)) {
+            SettingsGroup(title = stringResource(R.string.settings_application_group)) {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.settings_appearance),
+                    summary = if (dynamicColor) stringResource(R.string.settings_appearance_dynamic_summary, themeSummary) else themeSummary,
+                    onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+                )
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.configuration_transfer_title),
+                    summary = stringResource(R.string.configuration_transfer_summary),
+                    onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
+                )
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.about_title),
+                    onClick = { onOpenPage(SettingsPage.ABOUT) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsPage(
+    themeMode: ThemeMode,
+    dynamicColor: Boolean,
+    dynamicColorSupported: Boolean,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+) {
+    var themeDialog by rememberSaveable { mutableStateOf(false) }
+    SettingsList {
+        item {
+            SettingsGroup {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.settings_theme_title),
+                    summary = stringResource(themeMode.labelRes()),
+                    onClick = { themeDialog = true },
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_dynamic_color),
+                    summary = stringResource(if (dynamicColorSupported) R.string.settings_dynamic_color_desc else R.string.settings_dynamic_color_unsupported),
+                    checked = dynamicColor && dynamicColorSupported,
+                    enabled = dynamicColorSupported,
+                    onCheckedChange = onDynamicColorChange,
+                )
+            }
+        }
+    }
+    if (themeDialog) {
+        AlertDialog(
+            onDismissRequest = { themeDialog = false },
+            title = { Text(stringResource(R.string.settings_theme_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        ThemeModeRow(
+                            label = stringResource(mode.labelRes()),
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode); themeDialog = false },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { themeDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BootSettingsPage(
+    bootSettings: BootStartupSettings,
+    bootNotice: BootStartupNotice?,
+    onSetStartOnBoot: (Boolean) -> Unit,
+    onSetAutoConnectOnBoot: (Boolean) -> Unit,
+    onDismissBootNotice: () -> Unit,
+) {
+    SettingsList {
+        item {
+            SettingsGroup {
                 SettingsSwitchRow(
                     title = stringResource(R.string.boot_start_enabled_title),
                     summary = stringResource(R.string.boot_start_enabled_summary),
                     checked = bootSettings.startOnBoot,
                     onCheckedChange = onSetStartOnBoot,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsSwitchRow(
                     title = stringResource(R.string.boot_autoconnect_enabled_title),
                     summary = stringResource(R.string.boot_autoconnect_enabled_summary),
@@ -293,17 +370,20 @@ private fun SettingsRoot(
                     enabled = bootSettings.startOnBoot,
                     onCheckedChange = onSetAutoConnectOnBoot,
                 )
-                if (bootNotice != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val text = when (bootNotice) {
-                        BootStartupNotice.READY -> R.string.boot_notice_ready_body
-                        BootStartupNotice.AUTHORIZATION_REQUIRED -> R.string.boot_notice_authorization_body
-                        BootStartupNotice.NO_ENABLED_NETWORKS -> R.string.boot_notice_no_networks_body
-                        BootStartupNotice.START_FAILED -> R.string.boot_notice_start_failed_body
-                    }
+            }
+        }
+        if (bootNotice != null) {
+            item {
+                val text = when (bootNotice) {
+                    BootStartupNotice.READY -> R.string.boot_notice_ready_body
+                    BootStartupNotice.AUTHORIZATION_REQUIRED -> R.string.boot_notice_authorization_body
+                    BootStartupNotice.NO_ENABLED_NETWORKS -> R.string.boot_notice_no_networks_body
+                    BootStartupNotice.START_FAILED -> R.string.boot_notice_start_failed_body
+                }
+                SectionCard(modifier = Modifier.padding(horizontal = 24.dp)) {
                     Text(
                         text = stringResource(text),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(onClick = onDismissBootNotice) {
@@ -312,25 +392,39 @@ private fun SettingsRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AutomationSettingsPage(
+    automationSettings: ConnectionAutomationSnapshot,
+    automationState: AutomationState,
+    onSetMobileDataAutoConnect: (Boolean) -> Unit,
+    onPauseAutomation: () -> Unit,
+    onResumeAutomation: () -> Unit,
+    onOpenTrustedWifi: () -> Unit,
+) {
+    SettingsList {
         item {
-            SettingsGroup(title = stringResource(R.string.automation_settings_title)) {
+            SettingsGroup {
                 SettingsSwitchRow(
                     title = stringResource(R.string.automation_mobile_data_title),
                     summary = stringResource(R.string.automation_mobile_data_summary),
                     checked = automationSettings.settings.mobileDataAutoConnect,
                     onCheckedChange = onSetMobileDataAutoConnect,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClickableRow(
+                SettingsPreferenceRow(
                     title = stringResource(R.string.automation_trusted_wifi_title),
-                    subtitle = stringResource(
+                    summary = stringResource(
                         if (automationSettings.settings.trustedWifiEnabled) R.string.networks_enabled
                         else R.string.networks_disabled,
                     ),
-                    onClick = { onOpenPage(SettingsPage.TRUSTED_WIFI) },
-                    trailing = { Chevron() },
+                    onClick = onOpenTrustedWifi,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        item {
+            SettingsGroup {
                 SettingsSwitchRow(
                     title = stringResource(R.string.automation_pause_title),
                     summary = stringResource(R.string.automation_pause_summary),
@@ -341,51 +435,6 @@ private fun SettingsRoot(
                 )
             }
         }
-
-        item {
-            SettingsGroup(title = stringResource(R.string.settings_advanced_title)) {
-                ClickableRow(
-                    title = stringResource(R.string.traffic_routing_title),
-                    subtitle = stringResource(R.string.traffic_routing_summary),
-                    onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
-                    trailing = { Chevron() },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClickableRow(
-                    title = stringResource(R.string.configuration_transfer_title),
-                    subtitle = stringResource(R.string.configuration_transfer_summary),
-                    onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
-                    trailing = { Chevron() },
-                )
-            }
-        }
-        item {
-            SettingsGroup(title = stringResource(R.string.settings_about)) {
-                ClickableRow(
-                    title = stringResource(R.string.about_title),
-                    onClick = { onOpenPage(SettingsPage.ABOUT) },
-                    trailing = { Chevron() },
-                )
-            }
-        }
-    }
-    if (themeDialog) {
-        AlertDialog(
-            onDismissRequest = { themeDialog = false },
-            title = { Text(stringResource(R.string.settings_theme_title)) },
-            text = {
-                Column {
-                    ThemeMode.entries.forEach { mode ->
-                        ThemeModeRow(
-                            label = stringResource(mode.labelRes()),
-                            selected = themeMode == mode,
-                            onClick = { onThemeModeChange(mode); themeDialog = false },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-        )
     }
 }
 
@@ -396,19 +445,79 @@ private fun ThemeMode.labelRes(): Int = when (this) {
 }
 
 @Composable
-private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsList(content: LazyListScope.() -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 20.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String? = null,
+    horizontalInset: Dp = 24.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-        )
+        if (title != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = horizontalInset, end = horizontalInset, bottom = 10.dp)
+                    .semantics { heading() },
+            )
+        }
         content()
     }
+}
+
+/** Full-width preference targets, with text and controls sharing one alignment grid. */
+@Composable
+private fun SettingsPreferenceContent(
+    title: String,
+    summary: String?,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    trailing: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = if (summary == null) 72.dp else 84.dp)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.6f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (summary != null) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun SettingsPreferenceRow(title: String, summary: String? = null, onClick: () -> Unit) {
+    SettingsPreferenceContent(
+        title = title,
+        summary = summary,
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
+        trailing = { Chevron() },
+    )
 }
 
 @Composable
@@ -419,32 +528,18 @@ private fun SettingsSwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            )
-            .heightIn(min = 48.dp).padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
+    SettingsPreferenceContent(
+        title = title,
+        summary = summary,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onCheckedChange,
+        ),
+        trailing = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+    )
 }
 
 @Composable
@@ -744,7 +839,7 @@ private fun ThemeModeRow(label: String, selected: Boolean, onClick: () -> Unit) 
                 onClick = onClick,
                 role = Role.RadioButton,
             )
-            .padding(vertical = 6.dp),
+            .heightIn(min = 60.dp).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
@@ -768,8 +863,8 @@ private fun AboutPage(appVersion: String, onOpenLicenses: () -> Unit) {
     val githubUrl = stringResource(R.string.project_github_url)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = ScreenContentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -814,7 +909,7 @@ private fun AboutPage(appVersion: String, onOpenLicenses: () -> Unit) {
             }
         }
         item {
-            SettingsGroup(title = stringResource(R.string.settings_advanced_title)) {
+            SettingsGroup(title = stringResource(R.string.settings_advanced_title), horizontalInset = 0.dp) {
                 ClickableRow(
                     title = stringResource(R.string.settings_github),
                     onClick = { runCatching { uriHandler.openUri(githubUrl) } },
@@ -848,8 +943,8 @@ private fun LicensesPage() {
     )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = ScreenContentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -869,7 +964,7 @@ private fun LicensesPage() {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

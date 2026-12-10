@@ -822,4 +822,12 @@
     <string name="infrastructure_world_details">World details</string>
     <string name="ui_technical_notes">Technical notes</string>
     <string name="ui_export_options">Export options</string>
+    <string name="settings_connection_group">Network &amp; connection</string>
+    <string name="settings_application_group">App</string>
+    <string name="settings_boot_off_summary">Off</string>
+    <string name="settings_boot_start_summary">Run at boot</string>
+    <string name="settings_boot_connect_summary">Connect enabled networks at boot</string>
+    <string name="settings_automation_both_summary">Mobile data and trusted Wi-Fi</string>
+    <string name="settings_appearance_dynamic_summary">%1$s, dynamic colors</string>
+    <string name="settings_route_count">%1$d routes</string>
 </resources>
