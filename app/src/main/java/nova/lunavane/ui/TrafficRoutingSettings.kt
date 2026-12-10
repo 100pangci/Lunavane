@@ -1,5 +1,18 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import nova.lunavane.ui.components.ScreenContentPadding
+import nova.lunavane.ui.components.ScreenTabs
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -79,6 +92,7 @@ private val selectedPackagesSaver: Saver<Set<String>, ArrayList<String>> = Saver
     restore = { it.toSet() },
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TrafficRoutingSettingsScreen(
     config: TrafficRoutingConfig,
@@ -98,6 +112,7 @@ internal fun TrafficRoutingSettingsScreen(
         mutableStateOf(config)
     }
     var showingApplications by rememberSaveable { mutableStateOf(false) }
+    var section by rememberSaveable { mutableStateOf(0) }
     var routeDestination by rememberSaveable { mutableStateOf("") }
     var routeNetwork by rememberSaveable { mutableStateOf("") }
     var routeNextHop by rememberSaveable { mutableStateOf("") }
@@ -120,29 +135,27 @@ internal fun TrafficRoutingSettingsScreen(
     val invalidGatewayMessage = stringResource(R.string.traffic_validation_invalid_gateway)
     val duplicateRouteMessage = stringResource(R.string.traffic_validation_duplicate_route)
     val defaultCustomRouteMessage = stringResource(R.string.traffic_validation_default_custom_route)
-    BackHandler(enabled = showingApplications) { showingApplications = false }
-    if (showingApplications) {
-        ApplicationSelectionScreen(
-            config = draft.application,
-            applications = installedApplications,
-            onReload = onReloadApplications,
-            onBack = { showingApplications = false },
-            onSave = { application ->
-                draft = draft.copy(application = application)
-                saved = false
-                showingApplications = false
-                true
-            },
+    val listStates = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ScreenTabs(
+            labels = listOf(
+                stringResource(R.string.ui_apps),
+                stringResource(R.string.nav_networks),
+                stringResource(R.string.traffic_routing_title_short),
+                stringResource(R.string.ui_dns_mtu),
+            ),
+            selected = section,
+            onSelect = { section = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        return
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = listStates[section],
+            contentPadding = ScreenContentPadding,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+        if (section == 2) {
         item {
             SectionCard {
                 nova.lunavane.ui.components.ClickableRow(
@@ -152,6 +165,8 @@ internal fun TrafficRoutingSettingsScreen(
                 )
             }
         }
+        }
+        if (section == 0) {
         item {
             SectionCard(title = stringResource(R.string.traffic_app_routing_title)) {
                 Text(
@@ -176,6 +191,8 @@ internal fun TrafficRoutingSettingsScreen(
             }
         }
 
+        }
+        if (section == 1) {
         item {
             SectionCard(title = stringResource(R.string.traffic_network_policies_title)) {
                 Text(
@@ -261,6 +278,8 @@ internal fun TrafficRoutingSettingsScreen(
             }
         }
 
+        }
+        if (section == 2) {
         item {
             SectionCard(title = stringResource(R.string.traffic_default_routes_title)) {
                 DefaultRoutePicker(
@@ -411,6 +430,8 @@ internal fun TrafficRoutingSettingsScreen(
             }
         }
 
+        }
+        if (section == 3) {
         item {
             SectionCard(title = stringResource(R.string.traffic_dns_title)) {
                 DnsPolicyMode.entries.forEach { mode ->
@@ -505,7 +526,13 @@ internal fun TrafficRoutingSettingsScreen(
             }
         }
 
-        item {
+        }
+        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
             when {
                 // Saved and applied are distinct: the persisted draft reaches the live
                 // session only after the service acknowledges the sync.
@@ -526,17 +553,33 @@ internal fun TrafficRoutingSettingsScreen(
             ) {
                 Text(stringResource(R.string.action_save))
             }
-            Spacer(Modifier.height(8.dp))
+            }
         }
     }
+    if (showingApplications) {
+        ModalBottomSheet(onDismissRequest = { showingApplications = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        ApplicationSelectionScreen(
+            config = draft.application,
+            applications = installedApplications,
+            onReload = onReloadApplications,
+            onSave = { application ->
+                draft = draft.copy(application = application)
+                saved = false
+                showingApplications = false
+                true
+            },
+        )
+        }
+    }
+
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ApplicationSelectionScreen(
     config: ApplicationRoutingConfig,
     applications: InstalledApplicationList,
     onReload: () -> Unit,
-    onBack: () -> Unit,
     onSave: (ApplicationRoutingConfig) -> Boolean,
 ) {
     var selected by rememberSaveable(config, stateSaver = selectedPackagesSaver) {
@@ -557,15 +600,15 @@ internal fun ApplicationSelectionScreen(
         selected - applications.applications.mapTo(hashSetOf(), InstalledApplication::packageName)
     }
 
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = ScreenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
             SectionCard(title = stringResource(R.string.traffic_app_list_title)) {
-                TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
                 Text(
                     stringResource(R.string.traffic_app_list_summary),
                     style = MaterialTheme.typography.bodySmall,
@@ -578,7 +621,7 @@ internal fun ApplicationSelectionScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("ALL", "USER", "SYSTEM").forEach { filter ->
                         FilterChip(
                             selected = systemFilter == filter,
@@ -598,7 +641,7 @@ internal fun ApplicationSelectionScreen(
                     onClick = { selectedOnly = !selectedOnly },
                     label = { Text(stringResource(R.string.traffic_apps_selected_only)) },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { selected = selected + filtered.map(InstalledApplication::packageName); saved = false }) {
                         Text(stringResource(R.string.traffic_apps_select_visible))
                     }
@@ -607,19 +650,11 @@ internal fun ApplicationSelectionScreen(
                     }
                     TextButton(onClick = onReload) { Text(stringResource(R.string.action_reload)) }
                 }
-                Text(
-                    stringResource(R.string.traffic_app_selected_count, selected.size),
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 if (applications.loading) Text(stringResource(R.string.traffic_apps_loading))
                 if (applications.queryFailed) Text(
                     stringResource(R.string.traffic_apps_query_failed),
                     color = MaterialTheme.colorScheme.error,
                 )
-                if (saved) Text(stringResource(R.string.traffic_saved), color = MaterialTheme.colorScheme.primary)
-                Button(onClick = { saved = onSave(config.copy(packages = selected)) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.action_save))
-                }
             }
         }
         items(unavailable.sorted(), key = { "unavailable:$it" }) { packageName ->
@@ -648,6 +683,19 @@ internal fun ApplicationSelectionScreen(
         }
         item { Spacer(Modifier.height(8.dp)) }
     }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(
+                Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(stringResource(R.string.traffic_app_selected_count, selected.size), style = MaterialTheme.typography.labelMedium)
+                Button(onClick = { saved = onSave(config.copy(packages = selected)) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.action_save))
+                }
+            }
+        }
+    }
+
 }
 
 @Composable

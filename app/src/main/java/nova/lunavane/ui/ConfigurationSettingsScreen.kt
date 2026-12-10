@@ -46,20 +46,21 @@ internal fun ConfigurationSettingsScreen(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SectionCard(title = stringResource(R.string.configuration_transfer_title)) {
+        SectionCard {
             Text(
                 stringResource(R.string.configuration_transfer_summary),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                stringResource(R.string.configuration_transfer_privacy),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.configuration_import))
+            }
+        }
+        SectionCard(title = stringResource(R.string.ui_export_options)) {
             ConfigurationToggle(
                 title = stringResource(R.string.automation_export_wifi_option),
                 checked = includeTrustedWifiInExport,
@@ -76,10 +77,14 @@ internal fun ConfigurationSettingsScreen(
             ) {
                 Text(stringResource(R.string.configuration_export))
             }
-            OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.configuration_import))
-            }
-            if (importError != null) {
+            Text(
+                stringResource(R.string.configuration_transfer_privacy),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (importError != null) {
+            SectionCard {
                 Text(
                     importError,
                     color = if (importErrorIsFailure) {

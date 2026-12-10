@@ -1,5 +1,7 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,6 +75,7 @@ import nova.lunavane.ui.components.InlineHint
 import nova.lunavane.ui.components.PeerPathCard
 import nova.lunavane.ui.components.SectionCard
 import nova.lunavane.ui.components.SectionHeader
+import nova.lunavane.ui.components.ScreenTabs
 import nova.lunavane.ui.components.StatusPill
 import nova.lunavane.ui.components.StatusTone
 
@@ -90,6 +93,8 @@ internal fun NetworksScreen(
     onRenameNetwork: (String, String) -> Boolean,
     onDeleteNetwork: (String) -> Unit,
     onMoveNetwork: (String, Int) -> Unit,
+    addRequested: Boolean = false,
+    onAddRequestConsumed: () -> Unit = {},
 ) {
     var addNetworkOpen by rememberSaveable { mutableStateOf(false) }
     var sessionExpanded by rememberSaveable { mutableStateOf(false) }
@@ -97,20 +102,37 @@ internal fun NetworksScreen(
     val selectedPeer = selectedPeerAddress?.let { address ->
         state.peers.firstOrNull { it.address == address }
     }
-    val listState = rememberLazyListState()
+    val savedListState = rememberLazyListState()
+    val sessionListState = rememberLazyListState()
+
+    LaunchedEffect(addRequested) {
+        if (addRequested) {
+            sessionExpanded = false
+            addNetworkOpen = true
+            onAddRequestConsumed()
+        }
+    }
 
     LaunchedEffect(selectedPeerAddress, state.peers) {
         if (selectedPeerAddress != null && selectedPeer == null) selectedPeerAddress = null
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ScreenTabs(
+            labels = listOf(stringResource(R.string.networks_saved_title), stringResource(R.string.networks_session_peers_title)),
+            selected = if (sessionExpanded) 1 else 0,
+            onSelect = { sessionExpanded = it == 1 },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            state = if (sessionExpanded) sessionListState else savedListState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (sessionExpanded) 16.dp else 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (!sessionExpanded) {
             if (permissionDenied) {
                 item {
                     SectionCard {
@@ -118,21 +140,12 @@ internal fun NetworksScreen(
                     }
                 }
             }
-            item {
-                SectionHeader(
-                    title = stringResource(R.string.networks_saved_title),
-                    trailing = if (profiles.isNotEmpty()) {
-                        {
-                            StatusPill(
-                                text = stringResource(
-                                    R.string.networks_enabled_count,
-                                    enabledNetworkIds.count { id -> profiles.any { it.networkId == id } },
-                                ),
-                            )
-                        }
-                    } else {
-                        null
-                    },
+            if (profiles.isNotEmpty()) item {
+                Text(
+                    text = stringResource(R.string.networks_enabled_count, enabledNetworkIds.count { id -> profiles.any { it.networkId == id } }),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (profiles.isEmpty()) {
@@ -159,21 +172,9 @@ internal fun NetworksScreen(
                     )
                 }
             }
-            item {
-                ClickableRow(
-                    title = stringResource(R.string.networks_session_peers_title),
-                    onClick = { sessionExpanded = !sessionExpanded },
-                    trailing = {
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp).rotate(if (sessionExpanded) 90f else 0f),
-                        )
-                    },
-                )
             }
             if (sessionExpanded) {
-                item {
+                if (state.tunnelActive || state.nodeAddress.isNotBlank()) item {
                     SessionDetailsCard(state = state)
                 }
                 item {
@@ -222,12 +223,13 @@ internal fun NetworksScreen(
                 }
             }
         }
-        ExtendedFloatingActionButton(
+        if (!sessionExpanded) ExtendedFloatingActionButton(
             text = { Text(stringResource(R.string.action_add_network)) },
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
             onClick = { addNetworkOpen = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         )
+        }
     }
     if (addNetworkOpen) {
         AddNetworkDialog(
@@ -335,7 +337,7 @@ private fun AddNetworkDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SavedNetworkCard(
     profile: SavedNetwork,
@@ -361,10 +363,18 @@ private fun SavedNetworkCard(
     val active = enabled || runtime != null
     val failed = runtime?.isFailed == true
 
-    SectionCard(
-        compact = true,
-        title = profile.name.ifBlank { profile.networkId },
-        action = {
+    SectionCard(compact = true) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ClickableRow(
+                title = profile.name.ifBlank { profile.networkId },
+                subtitle = profile.networkId.takeIf { profile.name.isNotBlank() },
+                modifier = Modifier.weight(1f),
+                onClick = { detailsOpen = true },
+            )
+            Box {
             IconButton(onClick = { menuExpanded = true }, enabled = !actionPending) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
@@ -392,22 +402,12 @@ private fun SavedNetworkCard(
                     onClick = { menuExpanded = false; deleteDialogOpen = true },
                 )
             }
-        },
-    ) {
-        if (profile.name.isNotBlank()) {
-            SelectionContainer {
-                Text(
-                    profile.networkId,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace,
-                )
             }
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             StatusPill(
                 text = if (enabled) {
@@ -425,32 +425,28 @@ private fun SavedNetworkCard(
             }
         }
 
-        runtime?.assignedAddresses?.firstOrNull()?.let { address ->
+        runtime?.installedAddresses?.firstOrNull()?.let { address ->
             Text(address, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
         }
         runtime?.error?.takeIf { it.isNotBlank() }?.let { InlineHint(text = it) }
-        ClickableRow(
-            title = stringResource(R.string.networks_details_title),
-            onClick = { detailsOpen = true },
-            trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-        )
 
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (busy) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.width(10.dp))
                 Text(
                     stringResource(
                         if (enabled) R.string.networks_joining else R.string.networks_leaving,
                     ),
                 )
+                }
             } else if (runtime?.state == VirtualNetworkState.LEAVE_FAILED && !enabled) {
                 TextButton(onClick = onDisconnect, enabled = !actionPending) {
                     Text(stringResource(R.string.action_retry))
@@ -486,7 +482,8 @@ private fun SavedNetworkCard(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(profile.name.ifBlank { profile.networkId }, style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.networks_details_title), style = MaterialTheme.typography.titleLarge)
+                Text(profile.name.ifBlank { profile.networkId }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DataRow(stringResource(R.string.networks_network_id), profile.networkId, monospace = true)
                 if (runtime != null) {
                     val ipv4 = runtime.assignedAddresses.filterNot { it.contains(':') }
@@ -917,7 +914,7 @@ private fun PeerDetailSheet(peer: PeerInfo, onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -934,23 +931,6 @@ private fun PeerDetailSheet(peer: PeerInfo, onDismiss: () -> Unit) {
                 StatusPill(text = peerRoleLabel(peer.role), tone = peerRoleTone(peer.role))
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            DataRow(
-                label = stringResource(R.string.networks_peer_id),
-                value = peer.address,
-                monospace = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.networks_peer_role),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                StatusPill(text = peerRoleLabel(peer.role), tone = peerRoleTone(peer.role))
-            }
             DataRow(
                 label = stringResource(R.string.networks_peer_latency),
                 value = peer.latencyMillis?.let {

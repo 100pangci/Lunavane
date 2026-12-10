@@ -163,7 +163,7 @@
     <string name="home_waiting_authorization_hint">若网络需要审批，请在 ZeroTier 控制器中授权此节点。</string>
     <string name="home_waiting_authorization_hint_node">若网络需要审批，请在 ZeroTier 控制器中授权节点 %1$s。</string>
     <string name="home_waiting_authorization_hint_multi">%1$d 个网络正在等待配置或在 ZeroTier 控制器中授权。</string>
-    <string name="home_permission_denied">连接需要 VPN 授权。请再次点击电源按钮重试。</string>
+    <string name="home_permission_denied">连接需要 VPN 授权。请在连接时允许 VPN 请求。</string>
     <string name="home_error_hint">查看诊断了解详情，然后重试或重新连接。</string>
     <string name="home_failed_networks_hint">%1$d 个网络报告错误，请查看诊断了解详情。</string>
     <string name="home_connection_details">连接详情</string>
@@ -804,4 +804,12 @@
     <string name="infrastructure_orbits_tab">Moon 轨道</string>
     <string name="infrastructure_worlds_tab">World 文件</string>
     <string name="settings_advanced_title">高级设置</string>
+    <string name="ui_overview">概览</string>
+    <string name="ui_apps">应用</string>
+    <string name="ui_dns_mtu">DNS / MTU</string>
+    <string name="traffic_routing_title_short">路由</string>
+    <string name="settings_theme_title">主题</string>
+    <string name="infrastructure_world_details">World 详情</string>
+    <string name="ui_technical_notes">技术说明</string>
+    <string name="ui_export_options">导出选项</string>
 </resources>

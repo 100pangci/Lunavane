@@ -1,5 +1,6 @@
 package nova.lunavane.ui
 
+import androidx.compose.ui.text.style.TextAlign
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
@@ -22,7 +23,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.FilterChip
+import nova.lunavane.ui.components.ScreenTabs
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -145,6 +146,7 @@ internal fun LunavaneApp(
     onClearDiagnostics: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var addNetworkRequested by rememberSaveable { mutableStateOf(false) }
     var showWorldFiles by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
@@ -192,7 +194,7 @@ internal fun LunavaneApp(
         bottomBar = {
             if (!settingsOpen) {
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     AppTab.entries.forEach { entry ->
                         NavigationBarItem(
@@ -207,7 +209,7 @@ internal fun LunavaneApp(
                                     contentDescription = null,
                                 )
                             },
-                            label = { Text(stringResource(entry.labelRes)) },
+                            label = { Text(stringResource(entry.labelRes), maxLines = 1, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center) },
                         )
                     }
                 }
@@ -241,6 +243,7 @@ internal fun LunavaneApp(
                             onDisconnect = onDisconnect,
                             onCancelConnect = onCancelConnect,
                             onOpenNetworks = { tab = AppTab.NETWORKS },
+                            onOpenAddNetwork = { addNetworkRequested = true; tab = AppTab.NETWORKS },
                             onOpenDiagnostics = { tab = AppTab.DIAGNOSTICS },
                         )
                         AppTab.NETWORKS -> NetworksScreen(
@@ -253,26 +256,22 @@ internal fun LunavaneApp(
                             onSetNetworkEnabled = onSetNetworkEnabled,
                             onRetryNetwork = onRetryNetwork,
                             onAddNetwork = onAddNetwork,
+                            addRequested = addNetworkRequested,
+                            onAddRequestConsumed = { addNetworkRequested = false },
                             onRenameNetwork = onRenameNetwork,
                             onDeleteNetwork = onDeleteNetwork,
                             onMoveNetwork = onMoveNetwork,
                         )
                         AppTab.MOON -> Column(Modifier.fillMaxSize()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FilterChip(
-                                    selected = !showWorldFiles,
-                                    onClick = { showWorldFiles = false },
-                                    label = { Text(stringResource(R.string.infrastructure_orbits_tab)) },
-                                )
-                                FilterChip(
-                                    selected = showWorldFiles,
-                                    onClick = { showWorldFiles = true },
-                                    label = { Text(stringResource(R.string.infrastructure_worlds_tab)) },
-                                )
-                            }
+                            ScreenTabs(
+                                labels = listOf(
+                                    stringResource(R.string.infrastructure_orbits_tab),
+                                    stringResource(R.string.infrastructure_worlds_tab),
+                                ),
+                                selected = if (showWorldFiles) 1 else 0,
+                                onSelect = { showWorldFiles = it == 1 },
+                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
                             saveableStateHolder.SaveableStateProvider("infrastructure:" + showWorldFiles) {
                                 if (showWorldFiles) {
                                     InfrastructurePage(
@@ -376,7 +375,7 @@ private fun ShellTopBar(
     when (destination) {
         is ShellDestination.Tab -> {
             navigationIcon = null
-            showSettings = destination.tab == AppTab.HOME
+            showSettings = true
             title = when (destination.tab) {
                 AppTab.HOME -> ""
                 AppTab.NETWORKS -> stringResource(R.string.nav_networks)
@@ -410,12 +409,12 @@ private fun ShellTopBar(
         title = {
             if (destination is ShellDestination.Tab && destination.tab == AppTab.HOME) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    BrandMark()
-                    Spacer(Modifier.width(10.dp))
+                    BrandMark(size = 28.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             } else {

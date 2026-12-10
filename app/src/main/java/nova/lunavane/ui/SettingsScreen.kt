@@ -1,5 +1,7 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.layout.heightIn
+import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.widthIn
@@ -220,28 +222,19 @@ private fun SettingsRoot(
     onDismissBootNotice: () -> Unit,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
+    var themeDialog by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
             SettingsGroup(title = stringResource(R.string.settings_appearance)) {
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_system),
-                    selected = themeMode == ThemeMode.SYSTEM,
-                    onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
-                )
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_light),
-                    selected = themeMode == ThemeMode.LIGHT,
-                    onClick = { onThemeModeChange(ThemeMode.LIGHT) },
-                )
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_dark),
-                    selected = themeMode == ThemeMode.DARK,
-                    onClick = { onThemeModeChange(ThemeMode.DARK) },
+                ClickableRow(
+                    title = stringResource(R.string.settings_theme_title),
+                    subtitle = stringResource(themeMode.labelRes()),
+                    onClick = { themeDialog = true },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -285,7 +278,7 @@ private fun SettingsRoot(
         }
 
         item {
-            SettingsGroup(title = stringResource(R.string.automation_settings_title)) {
+            SettingsGroup(title = stringResource(R.string.boot_settings_title)) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.boot_start_enabled_title),
                     summary = stringResource(R.string.boot_start_enabled_summary),
@@ -317,7 +310,10 @@ private fun SettingsRoot(
                         Text(stringResource(R.string.action_dismiss))
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        item {
+            SettingsGroup(title = stringResource(R.string.automation_settings_title)) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.automation_mobile_data_title),
                     summary = stringResource(R.string.automation_mobile_data_summary),
@@ -373,19 +369,43 @@ private fun SettingsRoot(
             }
         }
     }
+    if (themeDialog) {
+        AlertDialog(
+            onDismissRequest = { themeDialog = false },
+            title = { Text(stringResource(R.string.settings_theme_title)) },
+            text = {
+                Column {
+                    ThemeMode.entries.forEach { mode ->
+                        ThemeModeRow(
+                            label = stringResource(mode.labelRes()),
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode); themeDialog = false },
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+}
+
+private fun ThemeMode.labelRes(): Int = when (this) {
+    ThemeMode.SYSTEM -> R.string.settings_theme_system
+    ThemeMode.LIGHT -> R.string.settings_theme_light
+    ThemeMode.DARK -> R.string.settings_theme_dark
 }
 
 @Composable
 private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(vertical = 8.dp),
+            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
         )
         content()
     }
@@ -408,7 +428,7 @@ private fun SettingsSwitchRow(
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
-            .padding(vertical = 8.dp),
+            .heightIn(min = 48.dp).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -442,6 +462,7 @@ internal fun InfrastructurePage(
     onDeleteMoonFile: (String) -> Unit,
     onDeorbitMoon: (String) -> Unit,
 ) {
+    var planetDetails by rememberSaveable { mutableStateOf(false) }
     var pendingConfirmation by rememberSaveable { mutableStateOf("") }
     val actionParts = pendingConfirmation.split(':', limit = 2)
     val confirmationAction = actionParts.firstOrNull().orEmpty()
@@ -449,8 +470,8 @@ internal fun InfrastructurePage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (message.isNotBlank()) {
@@ -486,7 +507,14 @@ internal fun InfrastructurePage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                infrastructure.planet?.let { WorldInfoDetails(it) } ?: Text(
+                if (infrastructure.planet != null) {
+                    ClickableRow(
+                        title = stringResource(R.string.infrastructure_world_details),
+                        subtitle = stringResource(if (planetDetails) R.string.action_collapse else R.string.action_expand),
+                        onClick = { planetDetails = !planetDetails },
+                    )
+                    if (planetDetails) WorldInfoDetails(infrastructure.planet)
+                } else Text(
                     text = stringResource(
                         if (infrastructure.planetError != null) R.string.infrastructure_planet_load_error
                         else R.string.infrastructure_no_planet_info,
@@ -614,6 +642,7 @@ private fun MoonInfrastructureCard(
     onDelete: () -> Unit,
     onDeorbit: () -> Unit,
 ) {
+    var detailsExpanded by rememberSaveable(moon.worldId) { mutableStateOf(false) }
     SectionCard {
         Text(
             text = moon.worldId,
@@ -643,7 +672,12 @@ private fun MoonInfrastructureCard(
             value = moon.orbitRequestCount.toString(),
         )
         if (moon.info != null) {
-            WorldInfoDetails(moon.info)
+            ClickableRow(
+                title = stringResource(R.string.infrastructure_world_details),
+                subtitle = stringResource(if (detailsExpanded) R.string.action_collapse else R.string.action_expand),
+                onClick = { detailsExpanded = !detailsExpanded },
+            )
+            if (detailsExpanded) WorldInfoDetails(moon.info)
         } else if (moon.error != null) {
             Text(
                 text = stringResource(R.string.infrastructure_world_invalid_on_disk),
@@ -734,16 +768,15 @@ private fun AboutPage(appVersion: String, onOpenLicenses: () -> Unit) {
     val githubUrl = stringResource(R.string.project_github_url)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
-            SectionCard {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     BrandMark(size = 72.dp)
                     Text(
@@ -757,7 +790,6 @@ private fun AboutPage(appVersion: String, onOpenLicenses: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
         }
         item {
             SectionCard(title = stringResource(R.string.about_project_title)) {
@@ -816,8 +848,8 @@ private fun LicensesPage() {
     )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {

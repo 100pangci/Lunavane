@@ -1,5 +1,7 @@
 package nova.lunavane.ui
 
+import nova.lunavane.ui.components.SectionHeader
+import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -127,6 +129,7 @@ internal fun TrustedWifiSettingsScreen(
         mutableStateOf<WifiEditorState?>(null)
     }
     var pendingDelete by rememberSaveable { mutableStateOf("") }
+    var showNotes by rememberSaveable { mutableStateOf(false) }
     val active = automationState.physical.active ==
         nova.lunavane.automation.PhysicalTransport.WIFI
     val identity = automationState.physical.wifi
@@ -134,10 +137,62 @@ internal fun TrustedWifiSettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        item {
+            SectionCard(title = stringResource(R.string.automation_trusted_wifi_title)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = trustedWifiEnabled,
+                            role = Role.Switch,
+                            onValueChange = onSetTrustedWifiEnabled,
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.automation_trusted_wifi_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = trustedWifiEnabled, onCheckedChange = null)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = stringResource(R.string.automation_security_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ClickableRow(
+                    title = stringResource(R.string.ui_technical_notes),
+                    subtitle = stringResource(if (showNotes) R.string.action_collapse else R.string.action_expand),
+                    onClick = { showNotes = !showNotes },
+                )
+                if (showNotes) {
+                Text(
+                    text = stringResource(R.string.automation_default_route_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.automation_foreground_location_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                }
+            }
+        }
+
         item {
             SectionCard(title = stringResource(R.string.automation_current_wifi_title)) {
                 when {
@@ -253,59 +308,14 @@ internal fun TrustedWifiSettingsScreen(
         }
 
         item {
-            SectionCard(title = stringResource(R.string.automation_trusted_wifi_title)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .toggleable(
-                            value = trustedWifiEnabled,
-                            role = Role.Switch,
-                            onValueChange = onSetTrustedWifiEnabled,
-                        )
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.automation_trusted_wifi_summary),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            SectionHeader(
+                title = stringResource(R.string.automation_profiles_title),
+                trailing = {
+                    TextButton(onClick = { editor = emptyEditor() }) {
+                        Text(stringResource(R.string.automation_add_manual))
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = trustedWifiEnabled, onCheckedChange = null)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    text = stringResource(R.string.automation_security_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.automation_default_route_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.automation_foreground_location_detail),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.automation_profiles_title)) {
-                OutlinedButton(
-                    onClick = { editor = emptyEditor() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.automation_add_manual))
-                }
-            }
+                },
+            )
         }
 
         if (profiles.isEmpty()) {

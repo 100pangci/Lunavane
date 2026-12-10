@@ -163,7 +163,7 @@
     <string name="home_waiting_authorization_hint">If the network requires approval, authorize this node in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_node">If the network requires approval, authorize node %1$s in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_multi">%1$d network(s) are waiting for setup or authorization in the ZeroTier controller.</string>
-    <string name="home_permission_denied">VPN permission is required to connect. Tap the power button to try again.</string>
+    <string name="home_permission_denied">VPN permission is required to connect. Allow the VPN request when connecting.</string>
     <string name="home_error_hint">Check diagnostics for details, then retry or reconnect.</string>
     <string name="home_failed_networks_hint">%1$d network(s) reported an error. Open diagnostics for details.</string>
     <string name="home_connection_details">Connection details</string>
@@ -814,4 +814,12 @@
     <string name="infrastructure_orbits_tab">Moon orbits</string>
     <string name="infrastructure_worlds_tab">World files</string>
     <string name="settings_advanced_title">Advanced</string>
+    <string name="ui_overview">Overview</string>
+    <string name="ui_apps">Apps</string>
+    <string name="ui_dns_mtu">DNS / MTU</string>
+    <string name="traffic_routing_title_short">Routes</string>
+    <string name="settings_theme_title">Theme</string>
+    <string name="infrastructure_world_details">World details</string>
+    <string name="ui_technical_notes">Technical notes</string>
+    <string name="ui_export_options">Export options</string>
 </resources>
