@@ -50,7 +50,7 @@ internal fun PowerButton(
     stateDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    diameter: Dp = 176.dp,
+    diameter: Dp = 120.dp,
 ) {
     val colors = MaterialTheme.colorScheme
     val motionEnabled = rememberMotionEnabled()
@@ -103,7 +103,7 @@ internal fun PowerButton(
         modifier = modifier
             .size(diameter)
             .scale(scale)
-            .alpha(if (enabled) 1f else 0.55f)
+            .alpha(if (enabled) 1f else 0.76f)
             .clip(CircleShape)
             .background(containerColor)
             .clickable(
@@ -121,15 +121,15 @@ internal fun PowerButton(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val strokeWidth = (size.minDimension * 0.022f).coerceAtLeast(3.dp.toPx())
-            val glyphStroke = (size.minDimension * 0.018f).coerceAtLeast(2.5f.dp.toPx())
-            val radius = size.minDimension / 2f - strokeWidth / 2f - size.minDimension * 0.03f
+            val strokeWidth = (size.minDimension * 0.016f).coerceAtLeast(1.5.dp.toPx())
+            val glyphStroke = (size.minDimension * 0.025f).coerceAtLeast(2.5.dp.toPx())
+            val radius = size.minDimension / 2f - strokeWidth / 2f - size.minDimension * 0.045f
             val center = center
             val arcTopLeft = Offset(center.x - radius, center.y - radius)
             val arcSize = Size(radius * 2f, radius * 2f)
 
             drawCircle(
-                color = colors.outlineVariant.copy(alpha = 0.45f),
+                color = colors.outlineVariant.copy(alpha = 0.7f),
                 radius = radius,
                 style = Stroke(width = strokeWidth),
             )
@@ -155,7 +155,7 @@ internal fun PowerButton(
                 )
             }
 
-            val glyphRadius = radius * 0.55f
+            val glyphRadius = radius * 0.48f
             drawArc(
                 color = iconColor,
                 startAngle = -50f,

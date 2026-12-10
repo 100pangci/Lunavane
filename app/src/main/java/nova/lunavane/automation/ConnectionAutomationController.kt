@@ -537,7 +537,9 @@ internal class ConnectionAutomationController(
             monitor = null
             if (mutableMonitorActive.value) mutableMonitorActive.value = false
             mutableListenerBlocked.value = null
-            ConnectionAutomationService.stopIfIdle(appContext)
+            // The service observes this state and stops itself only after it has
+            // fulfilled any outstanding startForegroundService request. Stopping
+            // it here can cancel an in-flight start before foreground promotion.
         }
     }
 
@@ -556,10 +558,18 @@ internal class ConnectionAutomationController(
      * but keep the policy and any in-flight VPN operation intact: destroying the
      * listener service must never terminate a session or discard a pause.
      */
-    fun onServiceDestroyed() {
+    fun onServiceDestroyed(restartIfNeeded: Boolean) {
         monitor?.stop()
         monitor = null
         mutableMonitorActive.value = false
+        // A quick disable/enable can make the monitor necessary again between
+        // stopSelf and onDestroy. Recheck only for an intentional idle stop; do
+        // not retry a refused promotion or an externally stopped service in a loop.
+        if (restartIfNeeded) {
+            handler.post {
+                if (started.get() && policy.snapshot().requiresMonitor) syncMonitor()
+            }
+        }
     }
 
     private fun persistRuntimeState(state: AutomationState) {
@@ -612,8 +622,8 @@ internal object ConnectionAutomationRuntime {
      * started it. A destroyed idle service must not reset a policy that other
      * components are still using.
      */
-    fun notifyAutomationServiceDestroyed() {
-        synchronized(lock) { instance }?.onServiceDestroyed()
+    fun notifyAutomationServiceDestroyed(restartIfNeeded: Boolean) {
+        synchronized(lock) { instance }?.onServiceDestroyed(restartIfNeeded)
     }
 
     /** Reports a foreground-service failure without touching the VPN operation. */

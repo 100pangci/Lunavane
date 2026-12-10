@@ -1,5 +1,10 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import nova.lunavane.ui.components.ClickableRow
+import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,6 +56,7 @@ internal fun MoonScreen(
     onDeorbit: (String) -> Unit,
     onRemoveLocally: (String) -> Unit,
 ) {
+    var orbitDialogOpen by rememberSaveable { mutableStateOf(false) }
     var worldId by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableStateOf("") }
     var statusInfoExpanded by rememberSaveable { mutableStateOf(false) }
@@ -63,8 +69,8 @@ internal fun MoonScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         state = listState,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -83,6 +89,11 @@ internal fun MoonScreen(
                 },
             )
         }
+        item {
+            Button(onClick = { orbitDialogOpen = true }, modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
+                Text(stringResource(R.string.moon_orbit_title))
+            }
+        }
         if (groups.isEmpty()) {
             item {
                 SectionCard { EmptyMessage(stringResource(R.string.moon_saved_empty)) }
@@ -96,51 +107,6 @@ internal fun MoonScreen(
                         deorbitEnabled = moonAvailable,
                         onDeorbit = onDeorbit,
                         onRemoveLocally = onRemoveLocally,
-                    )
-                }
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.moon_orbit_title)) {
-                Text(
-                    text = stringResource(R.string.moon_intro),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = worldId,
-                    onValueChange = { worldId = sanitizeHexInput(it, 16) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.moon_world_id_label)) },
-                    supportingText = { Text(stringResource(R.string.moon_world_id_hint)) },
-                    singleLine = true,
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
-                )
-                OutlinedTextField(
-                    value = seed,
-                    onValueChange = { seed = sanitizeHexInput(it, 10) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.moon_seed_label)) },
-                    supportingText = { Text(stringResource(R.string.moon_seed_hint)) },
-                    singleLine = true,
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
-                )
-                Button(
-                    onClick = { onOrbit(worldId, seed) },
-                    enabled = worldIdValid && seedValid,
-                ) {
-                    Text(
-                        stringResource(
-                            if (moonAvailable) R.string.moon_save_and_orbit else R.string.moon_save_for_later,
-                        ),
-                    )
-                }
-                if (!moonAvailable) {
-                    Text(
-                        text = stringResource(R.string.moon_offline_save_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -197,18 +163,12 @@ internal fun MoonScreen(
         }
 
         item {
-            SectionCard(
-                title = stringResource(R.string.moon_status_legend_title),
-                action = {
-                    TextButton(onClick = { statusInfoExpanded = !statusInfoExpanded }) {
-                        Text(
-                            stringResource(
-                                if (statusInfoExpanded) R.string.action_collapse else R.string.action_expand,
-                            ),
-                        )
-                    }
-                },
-            ) {
+            SectionCard(compact = true) {
+                ClickableRow(
+                    title = stringResource(R.string.moon_status_legend_title),
+                    subtitle = stringResource(if (statusInfoExpanded) R.string.action_collapse else R.string.action_expand),
+                    onClick = { statusInfoExpanded = !statusInfoExpanded },
+                )
                 if (statusInfoExpanded) {
                     LegendItem(
                         title = stringResource(R.string.moon_status_orbit),
@@ -228,6 +188,59 @@ internal fun MoonScreen(
 
         item { Spacer(Modifier.height(8.dp)) }
     }
+    if (orbitDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { orbitDialogOpen = false },
+            title = { Text(stringResource(R.string.moon_orbit_title)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.moon_intro),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = worldId,
+                    onValueChange = { worldId = sanitizeHexInput(it, 16) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.moon_world_id_label)) },
+                    supportingText = { Text(stringResource(R.string.moon_world_id_hint)) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                )
+                OutlinedTextField(
+                    value = seed,
+                    onValueChange = { seed = sanitizeHexInput(it, 10) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.moon_seed_label)) },
+                    supportingText = { Text(stringResource(R.string.moon_seed_hint)) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                )
+                if (!moonAvailable) {
+                    Text(
+                        text = stringResource(R.string.moon_offline_save_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onOrbit(worldId, seed); worldId = ""; seed = ""; orbitDialogOpen = false },
+                    enabled = worldIdValid && seedValid,
+                ) {
+                    Text(stringResource(if (moonAvailable) R.string.moon_save_and_orbit else R.string.moon_save_for_later))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { orbitDialogOpen = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
 }
 
 @Composable

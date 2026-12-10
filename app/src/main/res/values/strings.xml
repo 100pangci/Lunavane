@@ -4,7 +4,7 @@
     <!-- Navigation and common actions -->
     <string name="nav_home">Home</string>
     <string name="nav_networks">Network</string>
-    <string name="nav_moon">Moon</string>
+    <string name="nav_moon">Roots</string>
     <string name="nav_diagnostics">Diagnostics</string>
     <string name="action_settings">Settings</string>
     <string name="action_back">Back</string>
@@ -25,7 +25,7 @@
     <string name="action_reload">Reload</string>
     <string name="action_cancel">Cancel</string>
     <string name="configuration_transfer_title">Configuration backup</string>
-    <string name="configuration_transfer_summary">Export or import versioned JSON settings with a preview and merge controls.</string>
+    <string name="configuration_transfer_summary">Import or export settings.</string>
     <string name="configuration_transfer_manage">Import or export configuration</string>
     <string name="configuration_transfer_privacy">Node identity and Planet or Moon binary files are never included. Boot auto-connect preferences are not imported.</string>
     <string name="configuration_export">Export JSON</string>
@@ -48,8 +48,8 @@
     <string name="configuration_export_failed">Could not create or write the configuration export.</string>
     <string name="configuration_export_complete">Configuration JSON exported.</string>
     <string name="configuration_import_complete">Configuration imported.</string>
-    <string name="traffic_routing_title">Traffic routing</string>
-    <string name="traffic_routing_summary">Choose which apps and destinations use the ZeroTier VPN, and manage routes, DNS, and MTU.</string>
+    <string name="traffic_routing_title">Traffic and routing</string>
+    <string name="traffic_routing_summary">App filters, routes, DNS and MTU.</string>
     <string name="traffic_routing_manage">Configure traffic routing</string>
     <string name="traffic_app_routing_title">Application routing</string>
     <string name="traffic_app_routing_summary">This filter applies to the single VPN tunnel. An empty or unavailable allowlist is restricted to Lunavane itself; ALL and DENYLIST exclude Lunavane to avoid routing loops.</string>
@@ -163,7 +163,7 @@
     <string name="home_waiting_authorization_hint">If the network requires approval, authorize this node in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_node">If the network requires approval, authorize node %1$s in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_multi">%1$d network(s) are waiting for setup or authorization in the ZeroTier controller.</string>
-    <string name="home_permission_denied">VPN permission is required to connect. Tap the power button to try again.</string>
+    <string name="home_permission_denied">VPN permission is required to connect. Allow the VPN request when connecting.</string>
     <string name="home_error_hint">Check diagnostics for details, then retry or reconnect.</string>
     <string name="home_failed_networks_hint">%1$d network(s) reported an error. Open diagnostics for details.</string>
     <string name="home_connection_details">Connection details</string>
@@ -561,10 +561,10 @@
     <!-- Boot startup and infrastructure management -->
     <string name="action_dismiss">Dismiss</string>
     <string name="boot_settings_title">Boot startup</string>
-    <string name="boot_start_enabled_title">Run startup handling at boot</string>
-    <string name="boot_start_enabled_summary">Handle the boot event without opening the app. A notification can guide you back to Lunavane.</string>
-    <string name="boot_autoconnect_enabled_title">Connect enabled networks at boot</string>
-    <string name="boot_autoconnect_enabled_summary">Requires VPN authorization and at least one enabled network. Manual disconnect pauses boot auto-connect until the next reboot.</string>
+    <string name="boot_start_enabled_title">Handle device startup</string>
+    <string name="boot_start_enabled_summary">Run at boot without opening Lunavane.</string>
+    <string name="boot_autoconnect_enabled_title">Connect at startup</string>
+    <string name="boot_autoconnect_enabled_summary">Connect enabled networks after boot with VPN permission. Manual disconnect pauses this until reboot.</string>
     <string name="boot_notification_channel_name">Boot startup</string>
     <string name="boot_notice_ready_title">Lunavane is ready</string>
     <string name="boot_notice_ready_body">Lunavane handled the boot event. Open the app to review the VPN session.</string>
@@ -644,9 +644,9 @@
     <string name="infrastructure_planet_load_failed_fallback">Custom Planet could not be loaded. The official Planet was selected as a safe fallback.</string>
 
     <!-- Connection automation -->
-    <string name="automation_settings_title">Connection automation</string>
+    <string name="automation_settings_title">Automatic connection</string>
     <string name="automation_mobile_data_title">Connect on mobile data</string>
-    <string name="automation_mobile_data_summary">Start the VPN session when mobile data is the physical network in use. Wi-Fi does not trigger it, and switching back to ordinary Wi-Fi keeps the session instead of stopping it.</string>
+    <string name="automation_mobile_data_summary">Connect on mobile data; keep the session when switching to ordinary Wi-Fi.</string>
     <string name="automation_trusted_wifi_title">Trusted Wi-Fi</string>
     <string name="automation_trusted_wifi_summary">Stop the VPN while connected to a trusted Wi-Fi network and reconnect after leaving it. Matching uses the SSID and optional BSSID; it is an automation condition, not a security check.</string>
     <string name="automation_pause_title">Pause automation</string>
@@ -809,4 +809,25 @@
     <string name="automation_decision_vpn_authorization">VPN authorization</string>
     <string name="automation_vpn_authorized">Granted</string>
     <string name="automation_vpn_not_authorized">Not granted</string>
+    <string name="networks_details_unavailable">Connect this network to view its runtime details.</string>
+    <string name="networks_session_peers_title">Session and peers</string>
+    <string name="infrastructure_orbits_tab">Moon orbits</string>
+    <string name="infrastructure_worlds_tab">World files</string>
+    <string name="settings_advanced_title">Advanced</string>
+    <string name="ui_overview">Overview</string>
+    <string name="ui_apps">Apps</string>
+    <string name="ui_dns_mtu">DNS / MTU</string>
+    <string name="traffic_routing_title_short">Routes</string>
+    <string name="settings_theme_title">Theme</string>
+    <string name="infrastructure_world_details">World details</string>
+    <string name="ui_technical_notes">Technical notes</string>
+    <string name="ui_export_options">Export options</string>
+    <string name="settings_connection_group">Network &amp; connection</string>
+    <string name="settings_application_group">App</string>
+    <string name="settings_boot_off_summary">Off</string>
+    <string name="settings_boot_start_summary">Run at boot</string>
+    <string name="settings_boot_connect_summary">Connect enabled networks at boot</string>
+    <string name="settings_automation_both_summary">Mobile data and trusted Wi-Fi</string>
+    <string name="settings_appearance_dynamic_summary">%1$s, dynamic colors</string>
+    <string name="settings_route_count">%1$d routes</string>
 </resources>

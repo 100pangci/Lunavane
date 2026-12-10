@@ -1,6 +1,16 @@
 package nova.lunavane.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -65,12 +75,22 @@ import nova.lunavane.ui.components.StatusTone
 
 internal enum class SettingsPage {
     ROOT,
+    APPEARANCE,
+    BOOT,
+    AUTOMATION,
     ABOUT,
     LICENSES,
-    INFRASTRUCTURE,
+    ROUTE_RULES,
     TRAFFIC_ROUTING,
     CONFIGURATION,
     TRUSTED_WIFI,
+}
+
+internal fun SettingsPage.parent(): SettingsPage = when (this) {
+    SettingsPage.TRUSTED_WIFI -> SettingsPage.AUTOMATION
+    SettingsPage.ROUTE_RULES -> SettingsPage.TRAFFIC_ROUTING
+    SettingsPage.LICENSES -> SettingsPage.ABOUT
+    else -> SettingsPage.ROOT
 }
 
 @Composable
@@ -87,11 +107,12 @@ internal fun SettingsScreen(
     wifiPermissionDenied: Boolean,
     wifiLocationOff: Boolean,
     wifiBackgroundLocationMissing: Boolean,
-    infrastructure: InfrastructureSnapshot,
-    infrastructureMessage: String,
     tunnelState: TunnelUiState,
     profiles: List<SavedNetwork>,
     trafficRouting: TrafficRoutingConfig,
+    routeRules: Map<String, String>,
+    actionPending: Boolean,
+    onSetRouteRule: (String, String?) -> Boolean,
     trafficRoutingApplying: Boolean,
     trafficRoutingApplyFailed: Boolean,
     installedApplications: InstalledApplicationList,
@@ -114,15 +135,6 @@ internal fun SettingsScreen(
     onOpenLocationSettings: () -> Unit,
     onRefreshWifiIdentity: () -> Unit,
     onDismissBootNotice: () -> Unit,
-    onImportPlanet: () -> Unit,
-    onExportPlanet: () -> Unit,
-    onUseOfficialPlanet: () -> Unit,
-    onUseCustomPlanet: () -> Unit,
-    onDeleteCustomPlanet: () -> Unit,
-    onImportMoon: () -> Unit,
-    onExportMoon: (String) -> Unit,
-    onDeleteMoonFile: (String) -> Unit,
-    onDeorbitMoon: (String) -> Unit,
     onSaveTrafficRouting: (TrafficRoutingConfig) -> Boolean,
     onReloadApplications: () -> Unit,
     onImportConfiguration: () -> Unit,
@@ -134,40 +146,51 @@ internal fun SettingsScreen(
     when (page) {
         SettingsPage.ROOT -> SettingsRoot(
             themeMode = themeMode,
-            dynamicColor = dynamicColor,
-            dynamicColorSupported = dynamicColorSupported,
-            appVersion = appVersion,
+            dynamicColor = dynamicColor && dynamicColorSupported,
             bootSettings = bootSettings,
-            bootNotice = bootNotice,
             automationSettings = automationSettings,
             automationState = automationState,
-            onThemeModeChange = onThemeModeChange,
-            onDynamicColorChange = onDynamicColorChange,
-            onSetStartOnBoot = onSetStartOnBoot,
-            onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
-            onSetMobileDataAutoConnect = onSetMobileDataAutoConnect,
-            onSetTrustedWifiEnabled = onSetTrustedWifiEnabled,
-            onPauseAutomation = onPauseAutomation,
-            onResumeAutomation = onResumeAutomation,
-            onDismissBootNotice = onDismissBootNotice,
             onOpenPage = onOpenPage,
         )
-        SettingsPage.ABOUT -> AboutPage(appVersion = appVersion)
-        SettingsPage.LICENSES -> LicensesPage()
-        SettingsPage.INFRASTRUCTURE -> InfrastructurePage(
-            infrastructure = infrastructure,
-            message = infrastructureMessage,
-            tunnelState = tunnelState,
-            onImportPlanet = onImportPlanet,
-            onExportPlanet = onExportPlanet,
-            onUseOfficialPlanet = onUseOfficialPlanet,
-            onUseCustomPlanet = onUseCustomPlanet,
-            onDeleteCustomPlanet = onDeleteCustomPlanet,
-            onImportMoon = onImportMoon,
-            onExportMoon = onExportMoon,
-            onDeleteMoonFile = onDeleteMoonFile,
-            onDeorbitMoon = onDeorbitMoon,
+        SettingsPage.APPEARANCE -> AppearanceSettingsPage(
+            themeMode = themeMode,
+            dynamicColor = dynamicColor,
+            dynamicColorSupported = dynamicColorSupported,
+            onThemeModeChange = onThemeModeChange,
+            onDynamicColorChange = onDynamicColorChange,
         )
+        SettingsPage.BOOT -> BootSettingsPage(
+            bootSettings = bootSettings,
+            bootNotice = bootNotice,
+            onSetStartOnBoot = onSetStartOnBoot,
+            onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
+            onDismissBootNotice = onDismissBootNotice,
+        )
+        SettingsPage.AUTOMATION -> AutomationSettingsPage(
+            automationSettings = automationSettings,
+            automationState = automationState,
+            onSetMobileDataAutoConnect = onSetMobileDataAutoConnect,
+            onPauseAutomation = onPauseAutomation,
+            onResumeAutomation = onResumeAutomation,
+            onOpenTrustedWifi = { onOpenPage(SettingsPage.TRUSTED_WIFI) },
+        )
+        SettingsPage.ABOUT -> AboutPage(appVersion = appVersion, onOpenLicenses = { onOpenPage(SettingsPage.LICENSES) })
+        SettingsPage.LICENSES -> LicensesPage()
+        SettingsPage.ROUTE_RULES -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = SettingsEditorPadding,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            item {
+                RouteRulesCard(
+                    profiles = profiles,
+                    routeRules = routeRules,
+                    conflictCount = tunnelState.routeConflicts.size,
+                    actionPending = actionPending,
+                    onSetRouteRule = onSetRouteRule,
+                )
+            }
+        }
         SettingsPage.TRAFFIC_ROUTING -> TrafficRoutingSettingsScreen(
             config = trafficRouting,
             profiles = profiles,
@@ -175,6 +198,7 @@ internal fun SettingsScreen(
             installedApplications = installedApplications,
             applying = trafficRoutingApplying,
             applyFailed = trafficRoutingApplyFailed,
+            onOpenRouteRules = { onOpenPage(SettingsPage.ROUTE_RULES) },
             onReloadApplications = onReloadApplications,
             onSave = onSaveTrafficRouting,
         )
@@ -211,100 +235,134 @@ internal fun SettingsScreen(
 private fun SettingsRoot(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
-    dynamicColorSupported: Boolean,
-    appVersion: String,
     bootSettings: BootStartupSettings,
-    bootNotice: BootStartupNotice?,
     automationSettings: ConnectionAutomationSnapshot,
     automationState: AutomationState,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    onDynamicColorChange: (Boolean) -> Unit,
-    onSetStartOnBoot: (Boolean) -> Unit,
-    onSetAutoConnectOnBoot: (Boolean) -> Unit,
-    onSetMobileDataAutoConnect: (Boolean) -> Unit,
-    onSetTrustedWifiEnabled: (Boolean) -> Unit,
-    onPauseAutomation: () -> Unit,
-    onResumeAutomation: () -> Unit,
-    onDismissBootNotice: () -> Unit,
     onOpenPage: (SettingsPage) -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
-    val githubUrl = stringResource(R.string.project_github_url)
-    val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    val bootStatus = when {
+        !bootSettings.startOnBoot -> R.string.settings_boot_off_summary
+        bootSettings.autoConnectOnBoot -> R.string.settings_boot_connect_summary
+        else -> R.string.settings_boot_start_summary
+    }
+    val automationStatus = when {
+        automationState.pausedByUser -> stringResource(R.string.automation_phase_user_paused)
+        automationSettings.settings.mobileDataAutoConnect && automationSettings.settings.trustedWifiEnabled ->
+            stringResource(R.string.settings_automation_both_summary)
+        automationSettings.settings.mobileDataAutoConnect -> stringResource(R.string.automation_mobile_data_title)
+        automationSettings.settings.trustedWifiEnabled -> stringResource(R.string.automation_trusted_wifi_title)
+        else -> stringResource(R.string.networks_disabled)
+    }
+    val themeSummary = stringResource(themeMode.labelRes())
+    SettingsList {
         item {
-            SectionCard(title = stringResource(R.string.settings_appearance)) {
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_system),
-                    selected = themeMode == ThemeMode.SYSTEM,
-                    onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
+            SettingsGroup(title = stringResource(R.string.settings_connection_group)) {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.boot_settings_title),
+                    summary = stringResource(bootStatus),
+                    onClick = { onOpenPage(SettingsPage.BOOT) },
                 )
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_light),
-                    selected = themeMode == ThemeMode.LIGHT,
-                    onClick = { onThemeModeChange(ThemeMode.LIGHT) },
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.automation_settings_title),
+                    summary = automationStatus,
+                    onClick = { onOpenPage(SettingsPage.AUTOMATION) },
                 )
-                ThemeModeRow(
-                    label = stringResource(R.string.settings_theme_dark),
-                    selected = themeMode == ThemeMode.DARK,
-                    onClick = { onThemeModeChange(ThemeMode.DARK) },
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.traffic_routing_title),
+                    summary = stringResource(R.string.traffic_routing_summary),
+                    onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .toggleable(
-                            value = dynamicColor && dynamicColorSupported,
-                            enabled = dynamicColorSupported,
-                            role = Role.Switch,
-                            onValueChange = onDynamicColorChange,
-                        )
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_dynamic_color),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            text = if (dynamicColorSupported) {
-                                stringResource(R.string.settings_dynamic_color_desc)
-                            } else {
-                                stringResource(R.string.settings_dynamic_color_unsupported)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(
-                        checked = dynamicColor && dynamicColorSupported,
-                        onCheckedChange = null,
-                        enabled = dynamicColorSupported,
-                    )
-                }
             }
         }
-
         item {
-            SectionCard(title = stringResource(R.string.boot_settings_title)) {
+            SettingsGroup(title = stringResource(R.string.settings_application_group)) {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.settings_appearance),
+                    summary = if (dynamicColor) stringResource(R.string.settings_appearance_dynamic_summary, themeSummary) else themeSummary,
+                    onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+                )
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.configuration_transfer_title),
+                    summary = stringResource(R.string.configuration_transfer_summary),
+                    onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
+                )
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.about_title),
+                    onClick = { onOpenPage(SettingsPage.ABOUT) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsPage(
+    themeMode: ThemeMode,
+    dynamicColor: Boolean,
+    dynamicColorSupported: Boolean,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+) {
+    var themeDialog by rememberSaveable { mutableStateOf(false) }
+    SettingsList {
+        item {
+            SettingsGroup {
+                SettingsPreferenceRow(
+                    title = stringResource(R.string.settings_theme_title),
+                    summary = stringResource(themeMode.labelRes()),
+                    onClick = { themeDialog = true },
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_dynamic_color),
+                    summary = stringResource(if (dynamicColorSupported) R.string.settings_dynamic_color_desc else R.string.settings_dynamic_color_unsupported),
+                    checked = dynamicColor && dynamicColorSupported,
+                    enabled = dynamicColorSupported,
+                    onCheckedChange = onDynamicColorChange,
+                )
+            }
+        }
+    }
+    if (themeDialog) {
+        AlertDialog(
+            onDismissRequest = { themeDialog = false },
+            title = { Text(stringResource(R.string.settings_theme_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        ThemeModeRow(
+                            label = stringResource(mode.labelRes()),
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode); themeDialog = false },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { themeDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BootSettingsPage(
+    bootSettings: BootStartupSettings,
+    bootNotice: BootStartupNotice?,
+    onSetStartOnBoot: (Boolean) -> Unit,
+    onSetAutoConnectOnBoot: (Boolean) -> Unit,
+    onDismissBootNotice: () -> Unit,
+) {
+    SettingsList {
+        item {
+            SettingsGroup {
                 SettingsSwitchRow(
                     title = stringResource(R.string.boot_start_enabled_title),
                     summary = stringResource(R.string.boot_start_enabled_summary),
                     checked = bootSettings.startOnBoot,
                     onCheckedChange = onSetStartOnBoot,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsSwitchRow(
                     title = stringResource(R.string.boot_autoconnect_enabled_title),
                     summary = stringResource(R.string.boot_autoconnect_enabled_summary),
@@ -312,17 +370,20 @@ private fun SettingsRoot(
                     enabled = bootSettings.startOnBoot,
                     onCheckedChange = onSetAutoConnectOnBoot,
                 )
-                if (bootNotice != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val text = when (bootNotice) {
-                        BootStartupNotice.READY -> R.string.boot_notice_ready_body
-                        BootStartupNotice.AUTHORIZATION_REQUIRED -> R.string.boot_notice_authorization_body
-                        BootStartupNotice.NO_ENABLED_NETWORKS -> R.string.boot_notice_no_networks_body
-                        BootStartupNotice.START_FAILED -> R.string.boot_notice_start_failed_body
-                    }
+            }
+        }
+        if (bootNotice != null) {
+            item {
+                val text = when (bootNotice) {
+                    BootStartupNotice.READY -> R.string.boot_notice_ready_body
+                    BootStartupNotice.AUTHORIZATION_REQUIRED -> R.string.boot_notice_authorization_body
+                    BootStartupNotice.NO_ENABLED_NETWORKS -> R.string.boot_notice_no_networks_body
+                    BootStartupNotice.START_FAILED -> R.string.boot_notice_start_failed_body
+                }
+                SectionCard(modifier = Modifier.padding(horizontal = 24.dp)) {
                     Text(
                         text = stringResource(text),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(onClick = onDismissBootNotice) {
@@ -331,130 +392,132 @@ private fun SettingsRoot(
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun AutomationSettingsPage(
+    automationSettings: ConnectionAutomationSnapshot,
+    automationState: AutomationState,
+    onSetMobileDataAutoConnect: (Boolean) -> Unit,
+    onPauseAutomation: () -> Unit,
+    onResumeAutomation: () -> Unit,
+    onOpenTrustedWifi: () -> Unit,
+) {
+    SettingsList {
         item {
-            SectionCard(title = stringResource(R.string.automation_settings_title)) {
+            SettingsGroup {
                 SettingsSwitchRow(
                     title = stringResource(R.string.automation_mobile_data_title),
                     summary = stringResource(R.string.automation_mobile_data_summary),
                     checked = automationSettings.settings.mobileDataAutoConnect,
                     onCheckedChange = onSetMobileDataAutoConnect,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsSwitchRow(
+                SettingsPreferenceRow(
                     title = stringResource(R.string.automation_trusted_wifi_title),
-                    summary = stringResource(R.string.automation_trusted_wifi_summary),
-                    checked = automationSettings.settings.trustedWifiEnabled,
-                    onCheckedChange = onSetTrustedWifiEnabled,
-                )
-                ClickableRow(
-                    title = stringResource(R.string.automation_trusted_wifi_manage),
-                    onClick = { onOpenPage(SettingsPage.TRUSTED_WIFI) },
-                    trailing = { Chevron() },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (automationState.pausedByUser) {
-                    Text(
-                        text = stringResource(R.string.automation_pause_active),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(onClick = onResumeAutomation) {
-                        Text(stringResource(R.string.automation_resume))
-                    }
-                } else {
-                    SettingsSwitchRow(
-                        title = stringResource(R.string.automation_pause_title),
-                        summary = stringResource(R.string.automation_pause_summary),
-                        checked = false,
-                        onCheckedChange = { paused -> if (paused) onPauseAutomation() },
-                    )
-                }
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.traffic_routing_title)) {
-                Text(
-                    text = stringResource(R.string.traffic_routing_summary),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ClickableRow(
-                    title = stringResource(R.string.traffic_routing_manage),
-                    onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
-                    trailing = { Chevron() },
+                    summary = stringResource(
+                        if (automationSettings.settings.trustedWifiEnabled) R.string.networks_enabled
+                        else R.string.networks_disabled,
+                    ),
+                    onClick = onOpenTrustedWifi,
                 )
             }
         }
-
         item {
-            SectionCard(title = stringResource(R.string.configuration_transfer_title)) {
-                Text(
-                    text = stringResource(R.string.configuration_transfer_summary),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ClickableRow(
-                    title = stringResource(R.string.configuration_transfer_manage),
-                    onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
-                    trailing = { Chevron() },
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.infrastructure_settings_title)) {
-                Text(
-                    text = stringResource(R.string.infrastructure_settings_summary),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ClickableRow(
-                    title = stringResource(R.string.infrastructure_manage_button),
-                    onClick = { onOpenPage(SettingsPage.INFRASTRUCTURE) },
-                    trailing = { Chevron() },
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.settings_about)) {
-                DataRow(
-                    label = stringResource(R.string.settings_version),
-                    value = appVersion,
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClickableRow(
-                    title = stringResource(R.string.settings_about_project),
-                    onClick = { onOpenPage(SettingsPage.ABOUT) },
-                    trailing = { Chevron() },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClickableRow(
-                    title = stringResource(R.string.settings_github),
-                    onClick = { openUrl(githubUrl) },
-                    trailing = { Chevron() },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClickableRow(
-                    title = stringResource(R.string.settings_licenses),
-                    onClick = { onOpenPage(SettingsPage.LICENSES) },
-                    trailing = { Chevron() },
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = stringResource(R.string.settings_unofficial_title)) {
-                Text(
-                    text = stringResource(R.string.settings_unofficial_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            SettingsGroup {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.automation_pause_title),
+                    summary = stringResource(R.string.automation_pause_summary),
+                    checked = automationState.pausedByUser,
+                    onCheckedChange = { paused ->
+                        if (paused) onPauseAutomation() else onResumeAutomation()
+                    },
                 )
             }
         }
     }
+}
+
+private fun ThemeMode.labelRes(): Int = when (this) {
+    ThemeMode.SYSTEM -> R.string.settings_theme_system
+    ThemeMode.LIGHT -> R.string.settings_theme_light
+    ThemeMode.DARK -> R.string.settings_theme_dark
+}
+
+@Composable
+private fun SettingsList(content: LazyListScope.() -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 20.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String? = null,
+    horizontalInset: Dp = 24.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+    ) {
+        if (title != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = horizontalInset, end = horizontalInset, bottom = 10.dp)
+                    .semantics { heading() },
+            )
+        }
+        content()
+    }
+}
+
+/** Full-width preference targets, with text and controls sharing one alignment grid. */
+@Composable
+private fun SettingsPreferenceContent(
+    title: String,
+    summary: String?,
+    modifier: Modifier,
+    enabled: Boolean = true,
+    trailing: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = if (summary == null) 72.dp else 84.dp)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.6f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (summary != null) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun SettingsPreferenceRow(title: String, summary: String? = null, onClick: () -> Unit) {
+    SettingsPreferenceContent(
+        title = title,
+        summary = summary,
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
+        trailing = { Chevron() },
+    )
 }
 
 @Composable
@@ -465,36 +528,22 @@ private fun SettingsSwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            )
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
+    SettingsPreferenceContent(
+        title = title,
+        summary = summary,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onCheckedChange,
+        ),
+        trailing = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+    )
 }
 
 @Composable
-private fun InfrastructurePage(
+internal fun InfrastructurePage(
     infrastructure: InfrastructureSnapshot,
     message: String,
     tunnelState: TunnelUiState,
@@ -508,6 +557,7 @@ private fun InfrastructurePage(
     onDeleteMoonFile: (String) -> Unit,
     onDeorbitMoon: (String) -> Unit,
 ) {
+    var planetDetails by rememberSaveable { mutableStateOf(false) }
     var pendingConfirmation by rememberSaveable { mutableStateOf("") }
     val actionParts = pendingConfirmation.split(':', limit = 2)
     val confirmationAction = actionParts.firstOrNull().orEmpty()
@@ -515,8 +565,8 @@ private fun InfrastructurePage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = ScreenContentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (message.isNotBlank()) {
@@ -552,7 +602,14 @@ private fun InfrastructurePage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                infrastructure.planet?.let { WorldInfoDetails(it) } ?: Text(
+                if (infrastructure.planet != null) {
+                    ClickableRow(
+                        title = stringResource(R.string.infrastructure_world_details),
+                        subtitle = stringResource(if (planetDetails) R.string.action_collapse else R.string.action_expand),
+                        onClick = { planetDetails = !planetDetails },
+                    )
+                    if (planetDetails) WorldInfoDetails(infrastructure.planet)
+                } else Text(
                     text = stringResource(
                         if (infrastructure.planetError != null) R.string.infrastructure_planet_load_error
                         else R.string.infrastructure_no_planet_info,
@@ -680,6 +737,7 @@ private fun MoonInfrastructureCard(
     onDelete: () -> Unit,
     onDeorbit: () -> Unit,
 ) {
+    var detailsExpanded by rememberSaveable(moon.worldId) { mutableStateOf(false) }
     SectionCard {
         Text(
             text = moon.worldId,
@@ -709,7 +767,12 @@ private fun MoonInfrastructureCard(
             value = moon.orbitRequestCount.toString(),
         )
         if (moon.info != null) {
-            WorldInfoDetails(moon.info)
+            ClickableRow(
+                title = stringResource(R.string.infrastructure_world_details),
+                subtitle = stringResource(if (detailsExpanded) R.string.action_collapse else R.string.action_expand),
+                onClick = { detailsExpanded = !detailsExpanded },
+            )
+            if (detailsExpanded) WorldInfoDetails(moon.info)
         } else if (moon.error != null) {
             Text(
                 text = stringResource(R.string.infrastructure_world_invalid_on_disk),
@@ -727,8 +790,10 @@ private fun MoonInfrastructureCard(
         ) {
             Text(stringResource(R.string.infrastructure_remove_moon_file))
         }
-        TextButton(onClick = onDeorbit, enabled = canDeorbit, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.infrastructure_deorbit_moon))
+        if (moon.orbitRequestCount == 0) {
+            TextButton(onClick = onDeorbit, enabled = canDeorbit, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.infrastructure_deorbit_moon))
+            }
         }
     }
 }
@@ -774,7 +839,7 @@ private fun ThemeModeRow(label: String, selected: Boolean, onClick: () -> Unit) 
                 onClick = onClick,
                 role = Role.RadioButton,
             )
-            .padding(vertical = 6.dp),
+            .heightIn(min = 60.dp).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null)
@@ -793,21 +858,20 @@ private fun Chevron() {
 }
 
 @Composable
-private fun AboutPage(appVersion: String) {
+private fun AboutPage(appVersion: String, onOpenLicenses: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     val githubUrl = stringResource(R.string.project_github_url)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
-            SectionCard {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     BrandMark(size = 72.dp)
                     Text(
@@ -821,7 +885,6 @@ private fun AboutPage(appVersion: String) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
         }
         item {
             SectionCard(title = stringResource(R.string.about_project_title)) {
@@ -846,13 +909,18 @@ private fun AboutPage(appVersion: String) {
             }
         }
         item {
-            Button(
-                onClick = {
-                    runCatching { uriHandler.openUri(githubUrl) }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.settings_github))
+            SettingsGroup(title = stringResource(R.string.settings_advanced_title), horizontalInset = 0.dp) {
+                ClickableRow(
+                    title = stringResource(R.string.settings_github),
+                    onClick = { runCatching { uriHandler.openUri(githubUrl) } },
+                    trailing = { Chevron() },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ClickableRow(
+                    title = stringResource(R.string.settings_licenses),
+                    onClick = onOpenLicenses,
+                    trailing = { Chevron() },
+                )
             }
         }
         item {
@@ -875,8 +943,8 @@ private fun LicensesPage() {
     )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = SettingsEditorPadding,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
@@ -896,7 +964,7 @@ private fun LicensesPage() {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

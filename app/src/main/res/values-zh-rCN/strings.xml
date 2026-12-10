@@ -4,7 +4,7 @@
     <!-- 导航与通用操作 -->
     <string name="nav_home">首页</string>
     <string name="nav_networks">网络</string>
-    <string name="nav_moon">Moon</string>
+    <string name="nav_moon">基础设施</string>
     <string name="nav_diagnostics">诊断</string>
     <string name="action_settings">设置</string>
     <string name="action_back">返回</string>
@@ -25,7 +25,7 @@
     <string name="action_reload">重新加载</string>
     <string name="action_cancel">取消</string>
     <string name="configuration_transfer_title">配置备份</string>
-    <string name="configuration_transfer_summary">通过带预览和合并选项的版本化 JSON 导入或导出设置。</string>
+    <string name="configuration_transfer_summary">导入或导出配置。</string>
     <string name="configuration_transfer_manage">导入或导出配置</string>
     <string name="configuration_transfer_privacy">配置不包含节点身份、Planet 或 Moon 二进制文件，也不会导入开机自动连接设置。</string>
     <string name="configuration_export">导出 JSON</string>
@@ -48,8 +48,8 @@
     <string name="configuration_export_failed">无法创建或写入配置导出文件。</string>
     <string name="configuration_export_complete">配置 JSON 已导出。</string>
     <string name="configuration_import_complete">配置已导入。</string>
-    <string name="traffic_routing_title">流量分流</string>
-    <string name="traffic_routing_summary">设置哪些应用和目标地址经由 ZeroTier VPN，并管理路由、DNS 与 MTU。</string>
+    <string name="traffic_routing_title">流量与路由</string>
+    <string name="traffic_routing_summary">应用分流、路由、DNS 与 MTU。</string>
     <string name="traffic_routing_manage">配置流量分流</string>
     <string name="traffic_app_routing_title">应用分流</string>
     <string name="traffic_app_routing_summary">应用过滤作用于统一 VPN 隧道。白名单为空或查询不可用时，仅允许 Lunavane 自身进入 VPN；全部应用和拒绝列表模式会排除 Lunavane，避免流量循环。</string>
@@ -163,7 +163,7 @@
     <string name="home_waiting_authorization_hint">若网络需要审批，请在 ZeroTier 控制器中授权此节点。</string>
     <string name="home_waiting_authorization_hint_node">若网络需要审批，请在 ZeroTier 控制器中授权节点 %1$s。</string>
     <string name="home_waiting_authorization_hint_multi">%1$d 个网络正在等待配置或在 ZeroTier 控制器中授权。</string>
-    <string name="home_permission_denied">连接需要 VPN 授权。请再次点击电源按钮重试。</string>
+    <string name="home_permission_denied">连接需要 VPN 授权。请在连接时允许 VPN 请求。</string>
     <string name="home_error_hint">查看诊断了解详情，然后重试或重新连接。</string>
     <string name="home_failed_networks_hint">%1$d 个网络报告错误，请查看诊断了解详情。</string>
     <string name="home_connection_details">连接详情</string>
@@ -551,10 +551,10 @@
     <!-- 开机启动与基础设施管理 -->
     <string name="action_dismiss">关闭提示</string>
     <string name="boot_settings_title">开机启动</string>
-    <string name="boot_start_enabled_title">开机时处理启动事件</string>
-    <string name="boot_start_enabled_summary">处理开机广播时不会自动打开应用；需要时会通过通知引导返回 Lunavane。</string>
-    <string name="boot_autoconnect_enabled_title">开机时连接已启用网络</string>
-    <string name="boot_autoconnect_enabled_summary">需要 VPN 授权且至少启用一个网络。手动断开后，本次开机期间不会再次自动连接。</string>
+    <string name="boot_start_enabled_title">开机启动</string>
+    <string name="boot_start_enabled_summary">开机处理启动事件，不打开应用。</string>
+    <string name="boot_autoconnect_enabled_title">开机自动连接</string>
+    <string name="boot_autoconnect_enabled_summary">需 VPN 授权及已启用的网络。手动断开后暂停至下次开机。</string>
     <string name="boot_notification_channel_name">开机启动</string>
     <string name="boot_notice_ready_title">Lunavane 已就绪</string>
     <string name="boot_notice_ready_body">Lunavane 已处理开机事件。打开应用查看 VPN 会话。</string>
@@ -634,9 +634,9 @@
     <string name="infrastructure_planet_load_failed_fallback">无法加载自定义 Planet，已安全切换到官方 Planet。</string>
 
     <!-- 连接自动化 -->
-    <string name="automation_settings_title">连接自动化</string>
+    <string name="automation_settings_title">自动连接</string>
     <string name="automation_mobile_data_title">移动数据自动连接</string>
-    <string name="automation_mobile_data_summary">当移动数据是实际使用的物理网络时启动 VPN 会话。Wi-Fi 不会触发它；切回普通 Wi-Fi 时沿用现有网络切换恢复机制，不会因为离开移动数据而断开。</string>
+    <string name="automation_mobile_data_summary">使用移动数据时自动连接，切回普通 Wi-Fi 保持连接。</string>
     <string name="automation_trusted_wifi_title">可信 Wi-Fi</string>
     <string name="automation_trusted_wifi_summary">连接可信 Wi-Fi 时停止 VPN，离开后自动恢复。匹配依据 SSID 和可选 BSSID，它是自动化条件而不是安全认证。</string>
     <string name="automation_pause_title">暂停自动连接</string>
@@ -799,4 +799,25 @@
     <string name="automation_decision_vpn_authorization">VPN 授权</string>
     <string name="automation_vpn_authorized">已授予</string>
     <string name="automation_vpn_not_authorized">未授予</string>
+    <string name="networks_details_unavailable">连接此网络后即可查看运行信息。</string>
+    <string name="networks_session_peers_title">会话与节点</string>
+    <string name="infrastructure_orbits_tab">Moon 轨道</string>
+    <string name="infrastructure_worlds_tab">World 文件</string>
+    <string name="settings_advanced_title">高级设置</string>
+    <string name="ui_overview">概览</string>
+    <string name="ui_apps">应用</string>
+    <string name="ui_dns_mtu">DNS / MTU</string>
+    <string name="traffic_routing_title_short">路由</string>
+    <string name="settings_theme_title">主题</string>
+    <string name="infrastructure_world_details">World 详情</string>
+    <string name="ui_technical_notes">技术说明</string>
+    <string name="ui_export_options">导出选项</string>
+    <string name="settings_connection_group">网络与连接</string>
+    <string name="settings_application_group">应用</string>
+    <string name="settings_boot_off_summary">已关闭</string>
+    <string name="settings_boot_start_summary">开机处理启动事件</string>
+    <string name="settings_boot_connect_summary">开机自动连接已启用的网络</string>
+    <string name="settings_automation_both_summary">移动数据与可信 Wi-Fi</string>
+    <string name="settings_appearance_dynamic_summary">%1$s，动态取色</string>
+    <string name="settings_route_count">%1$d 条路由</string>
 </resources>

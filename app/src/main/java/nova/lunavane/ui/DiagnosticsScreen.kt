@@ -1,5 +1,8 @@
 package nova.lunavane.ui
 
+import nova.lunavane.ui.components.ScreenContentPadding
+import nova.lunavane.ui.components.ScreenTabs
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -64,18 +67,33 @@ internal fun DiagnosticsScreen(
     onSetRouteRule: (String, String?) -> Boolean,
     onClearDiagnostics: () -> Unit,
 ) {
-    val listState = rememberLazyListState()
+    var section by rememberSaveable { mutableStateOf(0) }
+    val overviewList = rememberLazyListState()
+    val routingList = rememberLazyListState()
+    val logList = rememberLazyListState()
     val status = deriveConnectionStatus(state)
     val activePathPeers = state.peers.count { peer -> peer.paths.any { it.active } }
     val multiNetwork = state.usesMultiNetworkRuntime()
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        state = listState,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ScreenTabs(
+            labels = listOf(
+                stringResource(R.string.ui_overview),
+                stringResource(R.string.traffic_routing_title_short),
+                stringResource(R.string.diagnostics_logs),
+            ),
+            selected = section,
+            onSelect = { section = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = when (section) { 0 -> overviewList; 1 -> routingList; else -> logList },
+            contentPadding = ScreenContentPadding,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+        if (section == 0) {
         item {
             SectionCard(title = stringResource(R.string.diagnostics_runtime_title)) {
                 DataRow(
@@ -139,6 +157,89 @@ internal fun DiagnosticsScreen(
                     value = state.tunMtu?.toString() ?: stringResource(R.string.value_unavailable),
                     monospace = true,
                 )
+                DataRow(
+                    label = stringResource(R.string.diagnostics_peers),
+                    value = if (state.peersQueried) {
+                        stringResource(
+                            R.string.diagnostics_peers_value,
+                            state.peers.size,
+                            activePathPeers,
+                        )
+                    } else {
+                        stringResource(R.string.diagnostics_peers_pending)
+                    },
+                )
+                if (multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_target_network_ids),
+                        value = state.targetNetworkIds.sorted().joinToString("\n")
+                            .ifBlank { stringResource(R.string.value_unavailable) },
+                        monospace = true,
+                    )
+                } else {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_network_id),
+                        value = state.networkId.ifBlank { stringResource(R.string.value_unavailable) },
+                        monospace = true,
+                    )
+                }
+                DataRow(
+                    label = stringResource(R.string.diagnostics_node_id),
+                    value = state.nodeAddress.ifBlank { stringResource(R.string.value_unavailable) },
+                    monospace = true,
+                )
+                if (multiNetwork) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_sync_request),
+                        value = state.networkSyncRequestId.takeIf { it > 0 }
+                            ?.toString()
+                            ?: stringResource(R.string.value_unavailable),
+                        monospace = true,
+                    )
+                }
+            }
+        }
+
+        item {
+            AutomationDiagnosticsCard(
+                automationState = automationState,
+                automationBlocked = automationBlocked,
+            )
+        }
+
+        item {
+            SectionCard(title = stringResource(R.string.diagnostics_service_status)) {
+                DataRow(
+                    label = stringResource(R.string.diagnostics_service_state),
+                    value = serviceStatusLabel(state.status),
+                )
+                if (state.detail.isNotBlank()) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_service_detail),
+                        value = state.detail,
+                    )
+                }
+                val lastError = state.lastError
+                if (lastError != null) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_last_error),
+                        value = lastError,
+                    )
+                }
+                val tunConfigurationError = state.tunConfigurationError
+                if (tunConfigurationError != null) {
+                    DataRow(
+                        label = stringResource(R.string.diagnostics_tun_configuration_error),
+                        value = tunConfigurationError,
+                    )
+                }
+            }
+        }
+
+        }
+        if (section == 1) {
+            item {
+                SectionCard(title = stringResource(R.string.traffic_routing_title)) {
                 state.applicationRouting?.let { routing ->
                     DataRow(
                         label = stringResource(R.string.diagnostics_application_routing),
@@ -190,37 +291,6 @@ internal fun DiagnosticsScreen(
                     )
                 }
                 DataRow(
-                    label = stringResource(R.string.diagnostics_peers),
-                    value = if (state.peersQueried) {
-                        stringResource(
-                            R.string.diagnostics_peers_value,
-                            state.peers.size,
-                            activePathPeers,
-                        )
-                    } else {
-                        stringResource(R.string.diagnostics_peers_pending)
-                    },
-                )
-                if (multiNetwork) {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_target_network_ids),
-                        value = state.targetNetworkIds.sorted().joinToString("\n")
-                            .ifBlank { stringResource(R.string.value_unavailable) },
-                        monospace = true,
-                    )
-                } else {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_network_id),
-                        value = state.networkId.ifBlank { stringResource(R.string.value_unavailable) },
-                        monospace = true,
-                    )
-                }
-                DataRow(
-                    label = stringResource(R.string.diagnostics_node_id),
-                    value = state.nodeAddress.ifBlank { stringResource(R.string.value_unavailable) },
-                    monospace = true,
-                )
-                DataRow(
                     label = stringResource(R.string.diagnostics_dns_global),
                     value = state.dnsServers.joinToString(", ")
                         .ifBlank { stringResource(R.string.value_unavailable) },
@@ -233,18 +303,8 @@ internal fun DiagnosticsScreen(
                         monospace = true,
                     )
                 }
-                if (multiNetwork) {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_sync_request),
-                        value = state.networkSyncRequestId.takeIf { it > 0 }
-                            ?.toString()
-                            ?: stringResource(R.string.value_unavailable),
-                        monospace = true,
-                    )
                 }
             }
-        }
-
         if (multiNetwork) {
             item {
                 NetworkRuntimesCard(state = state)
@@ -254,42 +314,8 @@ internal fun DiagnosticsScreen(
             }
         }
 
-        item {
-            AutomationDiagnosticsCard(
-                automationState = automationState,
-                automationBlocked = automationBlocked,
-            )
         }
-
-        item {
-            SectionCard(title = stringResource(R.string.diagnostics_service_status)) {
-                DataRow(
-                    label = stringResource(R.string.diagnostics_service_state),
-                    value = serviceStatusLabel(state.status),
-                )
-                if (state.detail.isNotBlank()) {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_service_detail),
-                        value = state.detail,
-                    )
-                }
-                val lastError = state.lastError
-                if (lastError != null) {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_last_error),
-                        value = lastError,
-                    )
-                }
-                val tunConfigurationError = state.tunConfigurationError
-                if (tunConfigurationError != null) {
-                    DataRow(
-                        label = stringResource(R.string.diagnostics_tun_configuration_error),
-                        value = tunConfigurationError,
-                    )
-                }
-            }
-        }
-
+        if (section == 2) {
         item {
             Row(
                 modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
@@ -337,8 +363,8 @@ internal fun DiagnosticsScreen(
             }
         }
 
-        item {
-            Spacer(Modifier.height(8.dp))
+        }
+        item { Spacer(Modifier.height(4.dp)) }
         }
     }
 }

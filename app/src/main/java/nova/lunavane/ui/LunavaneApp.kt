@@ -1,9 +1,13 @@
 package nova.lunavane.ui
 
+import androidx.compose.ui.text.style.TextAlign
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +23,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import nova.lunavane.ui.components.ScreenTabs
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -26,6 +31,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
 import nova.lunavane.automation.AutomationState
-import nova.lunavane.automation.ConnectionAutomationSettings
 import nova.lunavane.automation.ConnectionAutomationSnapshot
 import nova.lunavane.automation.TrustedWifiProfile
 import nova.lunavane.ConfigurationApplyMode
@@ -63,6 +70,7 @@ internal enum class AppTab {
     DIAGNOSTICS,
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LunavaneApp(
     state: TunnelUiState,
@@ -142,6 +150,8 @@ internal fun LunavaneApp(
     onClearDiagnostics: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var addNetworkRequested by rememberSaveable { mutableStateOf(false) }
+    var showWorldFiles by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     val motionEnabled = rememberMotionEnabled()
@@ -151,7 +161,7 @@ internal fun LunavaneApp(
         if (settingsPage == SettingsPage.ROOT) {
             settingsOpen = false
         } else {
-            settingsPage = SettingsPage.ROOT
+            settingsPage = settingsPage.parent()
         }
     }
 
@@ -168,12 +178,18 @@ internal fun LunavaneApp(
         ShellDestination.Tab(tab)
     }
 
+    val settingsRootScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val isSettingsRoot = settingsOpen && settingsPage == SettingsPage.ROOT
+
     Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
+        modifier = Modifier.fillMaxSize().imePadding().then(
+            if (isSettingsRoot) Modifier.nestedScroll(settingsRootScroll.nestedScrollConnection) else Modifier,
+        ),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             ShellTopBar(
                 destination = destination,
+                settingsRootScroll = settingsRootScroll,
                 onBack = ::leaveSettings,
                 onOpenSettings = {
                     settingsPage = SettingsPage.ROOT
@@ -184,7 +200,7 @@ internal fun LunavaneApp(
         bottomBar = {
             if (!settingsOpen) {
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     AppTab.entries.forEach { entry ->
                         NavigationBarItem(
@@ -199,7 +215,7 @@ internal fun LunavaneApp(
                                     contentDescription = null,
                                 )
                             },
-                            label = { Text(stringResource(entry.labelRes)) },
+                            label = { Text(stringResource(entry.labelRes), maxLines = 1, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center) },
                         )
                     }
                 }
@@ -232,33 +248,62 @@ internal fun LunavaneApp(
                             onConnect = onConnect,
                             onDisconnect = onDisconnect,
                             onCancelConnect = onCancelConnect,
-                            onSetNetworkEnabled = onSetNetworkEnabled,
-                            onRetryNetwork = onRetryNetwork,
                             onOpenNetworks = { tab = AppTab.NETWORKS },
+                            onOpenAddNetwork = { addNetworkRequested = true; tab = AppTab.NETWORKS },
                             onOpenDiagnostics = { tab = AppTab.DIAGNOSTICS },
                         )
                         AppTab.NETWORKS -> NetworksScreen(
                             state = state,
                             profiles = profiles,
                             enabledNetworkIds = enabledNetworkIds,
-                            routeRules = routeRules,
                             actionPending = actionPending,
                             pendingNetworkId = pendingNetworkId,
                             permissionDenied = permissionDenied,
                             onSetNetworkEnabled = onSetNetworkEnabled,
                             onRetryNetwork = onRetryNetwork,
-                            onSetRouteRule = onSetRouteRule,
                             onAddNetwork = onAddNetwork,
+                            addRequested = addNetworkRequested,
+                            onAddRequestConsumed = { addNetworkRequested = false },
                             onRenameNetwork = onRenameNetwork,
                             onDeleteNetwork = onDeleteNetwork,
                             onMoveNetwork = onMoveNetwork,
                         )
-                        AppTab.MOON -> MoonScreen(
-                            state = state,
-                            onOrbit = onOrbit,
-                            onDeorbit = onDeorbit,
-                            onRemoveLocally = onRemoveMoonLocally,
-                        )
+                        AppTab.MOON -> Column(Modifier.fillMaxSize()) {
+                            ScreenTabs(
+                                labels = listOf(
+                                    stringResource(R.string.infrastructure_orbits_tab),
+                                    stringResource(R.string.infrastructure_worlds_tab),
+                                ),
+                                selected = if (showWorldFiles) 1 else 0,
+                                onSelect = { showWorldFiles = it == 1 },
+                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                            saveableStateHolder.SaveableStateProvider("infrastructure:" + showWorldFiles) {
+                                if (showWorldFiles) {
+                                    InfrastructurePage(
+                                        infrastructure = infrastructure,
+                                        message = infrastructureMessage,
+                                        tunnelState = state,
+                                        onImportPlanet = onImportPlanet,
+                                        onExportPlanet = onExportPlanet,
+                                        onUseOfficialPlanet = onUseOfficialPlanet,
+                                        onUseCustomPlanet = onUseCustomPlanet,
+                                        onDeleteCustomPlanet = onDeleteCustomPlanet,
+                                        onImportMoon = onImportMoon,
+                                        onExportMoon = onExportMoon,
+                                        onDeleteMoonFile = onDeleteMoonFile,
+                                        onDeorbitMoon = onDeorbitManagedMoon,
+                                    )
+                                } else {
+                                    MoonScreen(
+                                        state = state,
+                                        onOrbit = onOrbit,
+                                        onDeorbit = onDeorbit,
+                                        onRemoveLocally = onRemoveMoonLocally,
+                                    )
+                                }
+                            }
+                        }
                         AppTab.DIAGNOSTICS -> DiagnosticsScreen(
                             state = state,
                             diagnostics = diagnostics,
@@ -292,11 +337,12 @@ internal fun LunavaneApp(
                         onRequestBackgroundLocation = onRequestBackgroundLocation,
                         onOpenLocationSettings = onOpenLocationSettings,
                         onRefreshWifiIdentity = onRefreshWifiIdentity,
-                        infrastructure = infrastructure,
-                        infrastructureMessage = infrastructureMessage,
                         tunnelState = state,
                         profiles = profiles,
                         trafficRouting = trafficRouting,
+                        routeRules = routeRules,
+                        actionPending = actionPending,
+                        onSetRouteRule = onSetRouteRule,
                         trafficRoutingApplying = trafficRoutingApplying,
                         trafficRoutingApplyFailed = trafficRoutingApplyFailed,
                         installedApplications = installedApplications,
@@ -308,15 +354,6 @@ internal fun LunavaneApp(
                         onSetStartOnBoot = onSetStartOnBoot,
                         onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
                         onDismissBootNotice = onDismissBootNotice,
-                        onImportPlanet = onImportPlanet,
-                        onExportPlanet = onExportPlanet,
-                        onUseOfficialPlanet = onUseOfficialPlanet,
-                        onUseCustomPlanet = onUseCustomPlanet,
-                        onDeleteCustomPlanet = onDeleteCustomPlanet,
-                        onImportMoon = onImportMoon,
-                        onExportMoon = onExportMoon,
-                        onDeleteMoonFile = onDeleteMoonFile,
-                        onDeorbitMoon = onDeorbitManagedMoon,
                         onSaveTrafficRouting = onSaveTrafficRouting,
                         onReloadApplications = onReloadApplications,
                         onImportConfiguration = onImportConfiguration,
@@ -335,6 +372,7 @@ internal fun LunavaneApp(
 @Composable
 private fun ShellTopBar(
     destination: ShellDestination,
+    settingsRootScroll: TopAppBarScrollBehavior,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -344,11 +382,11 @@ private fun ShellTopBar(
     when (destination) {
         is ShellDestination.Tab -> {
             navigationIcon = null
-            showSettings = destination.tab == AppTab.HOME
+            showSettings = true
             title = when (destination.tab) {
                 AppTab.HOME -> ""
                 AppTab.NETWORKS -> stringResource(R.string.nav_networks)
-                AppTab.MOON -> stringResource(R.string.nav_moon)
+                AppTab.MOON -> stringResource(R.string.infrastructure_settings_title)
                 AppTab.DIAGNOSTICS -> stringResource(R.string.nav_diagnostics)
             }
         }
@@ -364,9 +402,12 @@ private fun ShellTopBar(
             showSettings = false
             title = when (destination.page) {
                 SettingsPage.ROOT -> stringResource(R.string.settings_title)
+                SettingsPage.APPEARANCE -> stringResource(R.string.settings_appearance)
+                SettingsPage.BOOT -> stringResource(R.string.boot_settings_title)
+                SettingsPage.AUTOMATION -> stringResource(R.string.automation_settings_title)
                 SettingsPage.ABOUT -> stringResource(R.string.about_title)
                 SettingsPage.LICENSES -> stringResource(R.string.licenses_title)
-                SettingsPage.INFRASTRUCTURE -> stringResource(R.string.infrastructure_settings_title)
+                SettingsPage.ROUTE_RULES -> stringResource(R.string.networks_route_rules_title)
                 SettingsPage.TRAFFIC_ROUTING -> stringResource(R.string.traffic_routing_title)
                 SettingsPage.CONFIGURATION -> stringResource(R.string.configuration_transfer_title)
                 SettingsPage.TRUSTED_WIFI -> stringResource(R.string.automation_trusted_wifi_page_title)
@@ -374,16 +415,29 @@ private fun ShellTopBar(
         }
     }
 
+    if (destination is ShellDestination.Settings && destination.page == SettingsPage.ROOT) {
+        LargeTopAppBar(
+            title = { Text(title) },
+            navigationIcon = { navigationIcon?.invoke() },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            scrollBehavior = settingsRootScroll,
+        )
+        return
+    }
+
     TopAppBar(
         title = {
             if (destination is ShellDestination.Tab && destination.tab == AppTab.HOME) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    BrandMark()
-                    Spacer(Modifier.width(10.dp))
+                    BrandMark(size = 28.dp)
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             } else {
