@@ -59,7 +59,6 @@ import nova.lunavane.vpn.ApplicationRoutingConfig
 import nova.lunavane.vpn.ApplicationRoutingMode
 import nova.lunavane.vpn.CustomDnsTransport
 import nova.lunavane.vpn.CustomRoute
-import nova.lunavane.vpn.DefaultRouteSelection
 import nova.lunavane.vpn.DnsPolicyMode
 import nova.lunavane.vpn.ManagedRouteDecision
 import nova.lunavane.vpn.NetworkTrafficPolicy
@@ -88,6 +87,7 @@ internal fun TrafficRoutingSettingsScreen(
     installedApplications: InstalledApplicationList,
     applying: Boolean,
     applyFailed: Boolean,
+    onOpenRouteRules: () -> Unit,
     onReloadApplications: () -> Unit,
     onSave: (TrafficRoutingConfig) -> Boolean,
 ) {
@@ -143,6 +143,15 @@ internal fun TrafficRoutingSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        item {
+            SectionCard {
+                nova.lunavane.ui.components.ClickableRow(
+                    title = stringResource(R.string.networks_route_rules_title),
+                    subtitle = stringResource(R.string.networks_route_rules_desc),
+                    onClick = onOpenRouteRules,
+                )
+            }
+        }
         item {
             SectionCard(title = stringResource(R.string.traffic_app_routing_title)) {
                 Text(

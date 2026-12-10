@@ -89,6 +89,7 @@ internal fun SectionCard(
     modifier: Modifier = Modifier,
     title: String? = null,
     action: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
@@ -99,8 +100,8 @@ internal fun SectionCard(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(if (compact) 14.dp else 20.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
             if (title != null || action != null) {
                 Row(

@@ -4,6 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +22,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -42,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
 import nova.lunavane.automation.AutomationState
-import nova.lunavane.automation.ConnectionAutomationSettings
 import nova.lunavane.automation.ConnectionAutomationSnapshot
 import nova.lunavane.automation.TrustedWifiProfile
 import nova.lunavane.ConfigurationApplyMode
@@ -142,6 +145,7 @@ internal fun LunavaneApp(
     onClearDiagnostics: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var showWorldFiles by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     val motionEnabled = rememberMotionEnabled()
@@ -151,7 +155,11 @@ internal fun LunavaneApp(
         if (settingsPage == SettingsPage.ROOT) {
             settingsOpen = false
         } else {
-            settingsPage = SettingsPage.ROOT
+            settingsPage = when (settingsPage) {
+                SettingsPage.LICENSES -> SettingsPage.ABOUT
+                SettingsPage.ROUTE_RULES -> SettingsPage.TRAFFIC_ROUTING
+                else -> SettingsPage.ROOT
+            }
         }
     }
 
@@ -232,8 +240,6 @@ internal fun LunavaneApp(
                             onConnect = onConnect,
                             onDisconnect = onDisconnect,
                             onCancelConnect = onCancelConnect,
-                            onSetNetworkEnabled = onSetNetworkEnabled,
-                            onRetryNetwork = onRetryNetwork,
                             onOpenNetworks = { tab = AppTab.NETWORKS },
                             onOpenDiagnostics = { tab = AppTab.DIAGNOSTICS },
                         )
@@ -241,24 +247,58 @@ internal fun LunavaneApp(
                             state = state,
                             profiles = profiles,
                             enabledNetworkIds = enabledNetworkIds,
-                            routeRules = routeRules,
                             actionPending = actionPending,
                             pendingNetworkId = pendingNetworkId,
                             permissionDenied = permissionDenied,
                             onSetNetworkEnabled = onSetNetworkEnabled,
                             onRetryNetwork = onRetryNetwork,
-                            onSetRouteRule = onSetRouteRule,
                             onAddNetwork = onAddNetwork,
                             onRenameNetwork = onRenameNetwork,
                             onDeleteNetwork = onDeleteNetwork,
                             onMoveNetwork = onMoveNetwork,
                         )
-                        AppTab.MOON -> MoonScreen(
-                            state = state,
-                            onOrbit = onOrbit,
-                            onDeorbit = onDeorbit,
-                            onRemoveLocally = onRemoveMoonLocally,
-                        )
+                        AppTab.MOON -> Column(Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = !showWorldFiles,
+                                    onClick = { showWorldFiles = false },
+                                    label = { Text(stringResource(R.string.infrastructure_orbits_tab)) },
+                                )
+                                FilterChip(
+                                    selected = showWorldFiles,
+                                    onClick = { showWorldFiles = true },
+                                    label = { Text(stringResource(R.string.infrastructure_worlds_tab)) },
+                                )
+                            }
+                            saveableStateHolder.SaveableStateProvider("infrastructure:" + showWorldFiles) {
+                                if (showWorldFiles) {
+                                    InfrastructurePage(
+                                        infrastructure = infrastructure,
+                                        message = infrastructureMessage,
+                                        tunnelState = state,
+                                        onImportPlanet = onImportPlanet,
+                                        onExportPlanet = onExportPlanet,
+                                        onUseOfficialPlanet = onUseOfficialPlanet,
+                                        onUseCustomPlanet = onUseCustomPlanet,
+                                        onDeleteCustomPlanet = onDeleteCustomPlanet,
+                                        onImportMoon = onImportMoon,
+                                        onExportMoon = onExportMoon,
+                                        onDeleteMoonFile = onDeleteMoonFile,
+                                        onDeorbitMoon = onDeorbitManagedMoon,
+                                    )
+                                } else {
+                                    MoonScreen(
+                                        state = state,
+                                        onOrbit = onOrbit,
+                                        onDeorbit = onDeorbit,
+                                        onRemoveLocally = onRemoveMoonLocally,
+                                    )
+                                }
+                            }
+                        }
                         AppTab.DIAGNOSTICS -> DiagnosticsScreen(
                             state = state,
                             diagnostics = diagnostics,
@@ -292,11 +332,12 @@ internal fun LunavaneApp(
                         onRequestBackgroundLocation = onRequestBackgroundLocation,
                         onOpenLocationSettings = onOpenLocationSettings,
                         onRefreshWifiIdentity = onRefreshWifiIdentity,
-                        infrastructure = infrastructure,
-                        infrastructureMessage = infrastructureMessage,
                         tunnelState = state,
                         profiles = profiles,
                         trafficRouting = trafficRouting,
+                        routeRules = routeRules,
+                        actionPending = actionPending,
+                        onSetRouteRule = onSetRouteRule,
                         trafficRoutingApplying = trafficRoutingApplying,
                         trafficRoutingApplyFailed = trafficRoutingApplyFailed,
                         installedApplications = installedApplications,
@@ -308,15 +349,6 @@ internal fun LunavaneApp(
                         onSetStartOnBoot = onSetStartOnBoot,
                         onSetAutoConnectOnBoot = onSetAutoConnectOnBoot,
                         onDismissBootNotice = onDismissBootNotice,
-                        onImportPlanet = onImportPlanet,
-                        onExportPlanet = onExportPlanet,
-                        onUseOfficialPlanet = onUseOfficialPlanet,
-                        onUseCustomPlanet = onUseCustomPlanet,
-                        onDeleteCustomPlanet = onDeleteCustomPlanet,
-                        onImportMoon = onImportMoon,
-                        onExportMoon = onExportMoon,
-                        onDeleteMoonFile = onDeleteMoonFile,
-                        onDeorbitMoon = onDeorbitManagedMoon,
                         onSaveTrafficRouting = onSaveTrafficRouting,
                         onReloadApplications = onReloadApplications,
                         onImportConfiguration = onImportConfiguration,
@@ -348,7 +380,7 @@ private fun ShellTopBar(
             title = when (destination.tab) {
                 AppTab.HOME -> ""
                 AppTab.NETWORKS -> stringResource(R.string.nav_networks)
-                AppTab.MOON -> stringResource(R.string.nav_moon)
+                AppTab.MOON -> stringResource(R.string.infrastructure_settings_title)
                 AppTab.DIAGNOSTICS -> stringResource(R.string.nav_diagnostics)
             }
         }
@@ -366,7 +398,7 @@ private fun ShellTopBar(
                 SettingsPage.ROOT -> stringResource(R.string.settings_title)
                 SettingsPage.ABOUT -> stringResource(R.string.about_title)
                 SettingsPage.LICENSES -> stringResource(R.string.licenses_title)
-                SettingsPage.INFRASTRUCTURE -> stringResource(R.string.infrastructure_settings_title)
+                SettingsPage.ROUTE_RULES -> stringResource(R.string.networks_route_rules_title)
                 SettingsPage.TRAFFIC_ROUTING -> stringResource(R.string.traffic_routing_title)
                 SettingsPage.CONFIGURATION -> stringResource(R.string.configuration_transfer_title)
                 SettingsPage.TRUSTED_WIFI -> stringResource(R.string.automation_trusted_wifi_page_title)
