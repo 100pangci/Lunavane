@@ -136,3 +136,21 @@
 - 通过项：
 - 失败项（附诊断日志片段）：
 - 备注（厂商限制、权限行为差异）：
+
+### Regression: automation foreground-service startup (Android 16)
+
+The automation service must call `startForeground()` before observing idle
+policy state or processing notification stop/pause commands. Reproduce the
+startup/shutdown race on a real device with VPN permission already granted:
+
+- Rapidly enable and disable mobile-data auto-connect or trusted Wi-Fi.
+- Connect and immediately cancel/disconnect; repeat while switching the physical
+  network between Wi-Fi and mobile data.
+- Pause/resume automation repeatedly, including from the automation notification
+  and Quick Settings tile; use the notification Stop action.
+- Kill the process through the system and verify a sticky service restart restores
+  the saved automation policy before deciding whether to stop.
+- Confirm the notification disappears when the monitor is no longer needed, and
+  returns if automation is immediately re-enabled. There must be no
+  `ForegroundServiceDidNotStartInTimeException`, leaked notification, or
+  unexpected VPN reconnection.

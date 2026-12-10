@@ -46,8 +46,13 @@ import nova.lunavane.R
  * unavailable") instead of being retried silently.
  */
 internal class ConnectionAutomationService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var foregroundStarted = false
+    // Initial preference restoration is queued on the main looper by the
+    // controller. Observe it on the next dispatch, not synchronously in onCreate.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val launchGate = AutomationServiceLaunchGate()
+    private var observing = false
+    private var idleStopRequested = false
+    private var latestStartId = 0
     private var foregroundType = 0
     private var lastRenderedSignature: String? = null
     private val onVisibilityChanged: () -> Unit = {
@@ -57,38 +62,53 @@ internal class ConnectionAutomationService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel(getSystemService(NotificationManager::class.java))
-        val controller = ConnectionAutomationRuntime.ensureStarted(this)
-        AutomationAppVisibility.addListener(onVisibilityChanged)
-        scope.launch {
-            controller.state.collectLatest { state -> render(state) }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PAUSE -> ConnectionAutomationRuntime.ensureStarted(this).pauseAutomation()
-            ACTION_RESUME -> ConnectionAutomationRuntime.ensureStarted(this).resumeAutomation()
-            ACTION_STOP -> {
-                ConnectionAutomationRuntime.ensureStarted(this).pauseAutomation()
-                stopSelf()
-                return START_NOT_STICKY
-            }
+        latestStartId = startId
+        // A startForegroundService request is an obligation even if automation
+        // was disabled, paused or finished while Android was starting us. Fulfil
+        // it before subscribing to state, restoring preferences or handling STOP.
+        val started = launchGate.runAfterPromotion(
+            promote = {
+                val state = ConnectionAutomationRuntime.controller(this).currentState
+                if (promote(notification(state), chooseForegroundType(state))) {
+                    running.set(true)
+                    ConnectionAutomationRuntime.notifyListenerReady()
+                    true
+                } else {
+                    false
+                }
+            },
+            action = {
+                val controller = ConnectionAutomationRuntime.ensureStarted(this)
+                when (intent?.action) {
+                    ACTION_PAUSE, ACTION_STOP -> controller.pauseAutomation()
+                    ACTION_RESUME -> controller.resumeAutomation()
+                }
+                if (!observing) {
+                    observing = true
+                    AutomationAppVisibility.addListener(onVisibilityChanged)
+                    scope.launch {
+                        controller.state.collectLatest { state -> render(state) }
+                    }
+                } else {
+                    // A newer start can arrive without a changed StateFlow value.
+                    // Recheck idle shutdown after its queued commands are applied.
+                    scope.launch { render(controller.currentState) }
+                }
+            },
+        )
+        if (!started) {
+            ConnectionAutomationRuntime.notifyListenerBlocked(
+                "Android refused to promote the automation foreground service",
+            )
+            stopSelfResult(startId)
+            return START_NOT_STICKY
         }
-        // Show a notification immediately; the flow renders the accurate text next.
-        if (!foregroundStarted) {
-            val state = ConnectionAutomationRuntime.controller(this).currentState
-            if (!promote(notification(state), chooseForegroundType(state))) {
-                ConnectionAutomationRuntime.notifyListenerBlocked(
-                    "Android refused to promote the automation foreground service",
-                )
-                running.set(false)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ConnectionAutomationRuntime.notifyListenerReady()
-        }
-        running.set(true)
-        return START_STICKY
+        // STOP posts a pause to the controller. Its idle state will stop the
+        // already-promoted service, without racing a subsequent start request.
+        return if (intent?.action == ACTION_STOP) START_NOT_STICKY else START_STICKY
     }
 
     override fun onDestroy() {
@@ -99,15 +119,19 @@ internal class ConnectionAutomationService : Service() {
         // Never reset the controller here: a destroy of the listener service must not
         // discard a pause, an in-flight VPN command or the recovery intent. Detach
         // only the monitor that depended on this service.
-        ConnectionAutomationRuntime.notifyAutomationServiceDestroyed()
+        ConnectionAutomationRuntime.notifyAutomationServiceDestroyed(restartIfNeeded = idleStopRequested)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun render(state: AutomationState) {
+        // The observer is only installed after initial promotion; keep this
+        // guard so an early callback can never stop a pending foreground start.
+        if (!launchGate.foregroundStarted) return
         if (!state.requiresMonitor) {
-            stopSelf()
+            // Do not cancel a newer Android start that has not been delivered.
+            if (stopSelfResult(latestStartId)) idleStopRequested = true
             return
         }
         val desiredType = chooseForegroundType(state)
@@ -122,16 +146,7 @@ internal class ConnectionAutomationService : Service() {
         if (signature == lastRenderedSignature) return
         lastRenderedSignature = signature
         val notification = notification(state)
-        if (!foregroundStarted) {
-            if (!promote(notification, desiredType)) {
-                ConnectionAutomationRuntime.notifyListenerBlocked(
-                    "Android refused to promote the automation foreground service",
-                )
-                stopSelf()
-                return
-            }
-            ConnectionAutomationRuntime.notifyListenerReady()
-        } else if (desiredType != foregroundType) {
+        if (desiredType != foregroundType) {
             // Turning trusted Wi-Fi on or off changes whether the service needs the
             // `location` type. Declaring it again is how a running foreground service
             // changes its type; a refusal is reported, never retried in a loop.
@@ -139,7 +154,8 @@ internal class ConnectionAutomationService : Service() {
                 ConnectionAutomationRuntime.notifyListenerBlocked(
                     "Android refused to update the automation foreground service type",
                 )
-                stopSelf()
+                idleStopRequested = false
+                stopSelfResult(latestStartId)
                 return
             }
         } else {
@@ -168,8 +184,8 @@ internal class ConnectionAutomationService : Service() {
 
     /**
      * Promotes the service and returns whether a foreground notification was really
-     * installed. `foregroundStarted` is set only on success: a refused promotion
-     * must never make the controller believe the listener is running.
+     * installed. The launch gate and running flag are set only on success: a
+     * refused promotion must never make the controller believe the listener is running.
      */
     private fun promote(notification: Notification, desired: Int): Boolean {
         // A `location` service cannot be created from the background without "all
@@ -181,7 +197,6 @@ internal class ConnectionAutomationService : Service() {
             }.isSuccess
         ) {
             foregroundType = desired
-            foregroundStarted = true
             return true
         }
         val base = AutomationForegroundServiceType.base(Build.VERSION.SDK_INT)
@@ -191,7 +206,6 @@ internal class ConnectionAutomationService : Service() {
         }.isSuccess
         if (!fallback) return false
         foregroundType = base
-        foregroundStarted = true
         return true
     }
 
@@ -296,16 +310,6 @@ internal class ConnectionAutomationService : Service() {
                     DiagnosticLog.append("Background automation listening is unavailable: $message")
                 }
                 .isSuccess
-        }
-
-        /** Stops the service only if nothing still needs the monitor. */
-        fun stopIfIdle(context: Context) {
-            val controller = ConnectionAutomationRuntime.controller(context)
-            if (controller.currentState.requiresMonitor) return
-            startRequested.set(false)
-            runCatching {
-                context.stopService(Intent(context, ConnectionAutomationService::class.java))
-            }
         }
 
         /** Asks the tile to re-read state after an automation change. */
