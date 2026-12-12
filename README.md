@@ -39,7 +39,7 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 
 应用显示名称为 **Lunavane**。安装包名：Debug 为 `nova.lunavane.debug`，Release 为 `nova.lunavane`，源码命名空间与安装包名一致，为 `nova.lunavane`。`versionName` 取最近的 `vX.Y.Z` 格式 Git 标签（去掉前缀 `v`，例如 `v1.2.3` → `1.2.3`）；没有可用标签时为 `0.0.0`。`versionCode` 取当前 Git 提交数：第一条提交为 `1`，之后每提交一次递增 `1`。发布版本请先打 `vX.Y.Z` 标签再构建。
 
-> 从旧包 `dev.nova.zerotier` 更换到新包名时，Android 会将新包视为独立应用，旧包的节点身份、网络 ID、Moon 记录和外观偏好不会自动迁移。新包首次启动会生成新的节点身份，需要在 ZeroTier 控制台重新授权；如果之前已安装同包名的 `nova.lunavane.debug`，则属于同 ID 覆盖升级，数据会保留。Debug 包 `nova.lunavane.debug` 与 Release 包 `nova.lunavane` 也各自拥有独立的节点身份，请授权当前运行的那个节点。
+> 从旧包 `dev.nova.zerotier` 更换到新包名时，Android 会将新包视为独立应用，旧包的节点身份、网络 ID、Moon 记录和外观偏好不会自动迁移。新包首次启动会生成新的节点身份，需要在 ZeroTier 控制台重新授权；同包名且签名证书一致的 `nova.lunavane.debug` 可覆盖升级并保留数据；此前使用临时 CI 或不同本机 Debug 签名的安装包不兼容新的固定 CI 签名。Debug 包 `nova.lunavane.debug` 与 Release 包 `nova.lunavane` 也各自拥有独立的节点身份，请授权当前运行的那个节点。
 
 ## 构建和安装
 
@@ -81,7 +81,7 @@ app/build/outputs/apk/debug/app-debug.apk
 ./gradlew --no-daemon :app:installDebug
 ```
 
-Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。面向 `main` 的 Pull Request 和 `main` 的推送会触发 [Android CI](.github/workflows/android-ci.yml)，运行 JVM 单元测试、Android Lint 和 Debug 构建；可从运行页面的 Artifacts 下载调试 APK。这些任务不需要正式签名密钥。
+Debug APK 包含 `arm64-v8a`、`armeabi-v7a` 和 `x86_64` ABI。面向 `main` 的 Pull Request 和 `main` 的推送会触发 [Android CI](.github/workflows/android-ci.yml)，运行 JVM 单元测试、Android Lint 和 Debug 构建。配置独立 CI Debug 私钥后，可信分支会在构建完成后签名并验证证书，运行页面的 Artifacts 中提供固定签名的 `Lunavane-debug`；未配置私钥或外部 Fork PR 仍执行测试与构建，但不上传临时签名 APK。一次性配置见 [CI Debug 签名手册](docs/android-debug-signing.md)，不使用正式签名密钥。
 
 ### 获取正式版
 
