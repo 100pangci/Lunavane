@@ -47,7 +47,21 @@ internal class ConnectionAutomationPolicy(
     fun snapshot(): AutomationState = state
 
     fun apply(event: AutomationEvent, nowMillis: Long): AutomationOutcome {
-        state = resolveStaleTransition(state, nowMillis)
+        val reportedTransition = when (event) {
+            is AutomationEvent.TransitionTimedOut -> event.transition
+            is AutomationEvent.CommandFailed -> event.transition
+            else -> null
+        }
+        if (reportedTransition == null) {
+            state = resolveStaleTransition(state, nowMillis)
+        } else if (reportedTransition == VpnTransition.IDLE ||
+            state.transition != reportedTransition
+        ) {
+            // A fallback expiration or a later command already settled this report.
+            return AutomationOutcome(state, AutomationDecision.NONE)
+        }
+        // An explicit timeout already resolves the pending transition below.
+        // Expiring it above as well would consume two attempts for one failure.
         val reduced = reduce(state, event, nowMillis)
         val (evaluated, decision) = evaluate(reduced, nowMillis)
         // Every transition change starts (or ends) its own timeout window. Without
@@ -645,7 +659,9 @@ internal class ConnectionAutomationPolicy(
                 ) to AutomationDecision.NONE
             }
         }
-        return startDecision(current, nowMillis, reason) { it.copy(bootIntent = false) }
+        // Keep the boot intent through transport/service failures, just like Wi-Fi
+        // recovery. A running session (or explicit cancellation) consumes it.
+        return startDecision(current, nowMillis, reason) { it }
     }
 
     /**

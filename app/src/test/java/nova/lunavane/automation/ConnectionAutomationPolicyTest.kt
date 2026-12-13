@@ -604,6 +604,58 @@ class ConnectionAutomationPolicyTest {
     }
 
     @Test
+    fun aControllerTimeoutCountsAsOneFailureAfterThePolicyDeadline() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        val window = policy.snapshot().pendingStability!!
+        val startedAt = 1_000L + window.delayMillis
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 1_000L).decision)
+
+        val timedOutAt = startedAt + 25_000L
+        val timeout = policy.apply(AutomationEvent.TransitionTimedOut(VpnTransition.STARTING), timedOutAt)
+        assertEquals(1, timeout.state.startFailureCount)
+        assertEquals(timedOutAt + 5_000L, timeout.state.retryAtMillis)
+        val duplicate = policy.apply(AutomationEvent.TransitionTimedOut(VpnTransition.STARTING), timedOutAt + 1L)
+        assertEquals(timeout.state, duplicate.state)
+        assertEquals(AutomationDecision.NONE, duplicate.decision)
+    }
+
+    @Test
+    fun aLateStartFailureDoesNotCancelAStopInFlight() {
+        val policy = authored(mobileData = true, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 1_000L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 1_000L).decision)
+        val stopping = policy.apply(AutomationEvent.ManualDisconnect, 2_000L)
+        assertEquals(VpnTransition.STOPPING, stopping.state.transition)
+
+        val late = policy.apply(AutomationEvent.CommandFailed(VpnTransition.STARTING), 2_100L)
+        assertEquals(stopping.state, late.state)
+        assertEquals(AutomationDecision.NONE, late.decision)
+    }
+
+    @Test
+    fun bootOnlyConnectRetriesOnWifiAndClearsIntentAfterSuccess() {
+        val policy = authored(mobileData = false, trusted = false)
+        policy.apply(AutomationEvent.NetworkChanged(wifi()), 1_000L)
+        policy.apply(AutomationEvent.BootConnectRequested, 1_100L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 1_100L).decision)
+        val failed = policy.apply(AutomationEvent.CommandFailed(VpnTransition.STARTING), 2_000L)
+        assertTrue(failed.state.bootIntent)
+        assertTrue(failed.state.requiresMonitor)
+        assertEquals(7_000L, failed.state.retryAtMillis)
+        val retry = policy.apply(AutomationEvent.RetryElapsed, failed.state.retryAtMillis)
+        val restarted = if (retry.decision == AutomationDecision.CONNECT) retry
+            else settle(policy, failed.state.retryAtMillis)
+        assertEquals(AutomationDecision.CONNECT, restarted.decision)
+
+        val connected = policy.apply(AutomationEvent.VpnRuntimeChanged(true), 8_000L)
+        assertFalse(connected.state.bootIntent)
+        val disconnected = policy.apply(AutomationEvent.VpnRuntimeChanged(false), 9_000L)
+        assertEquals(AutomationDecision.NONE, disconnected.decision)
+        assertFalse(disconnected.state.requiresMonitor)
+    }
+
+    @Test
     fun staleSuspensionIsNotRecreatedAfterRestartAndBoot() {
         val policy = authored(trusted = true, mobileData = true)
         policy.apply(AutomationEvent.RestoreTransient(
