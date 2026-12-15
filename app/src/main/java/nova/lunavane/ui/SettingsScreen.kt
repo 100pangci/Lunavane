@@ -1,6 +1,9 @@
 package nova.lunavane.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.ui.unit.Dp
@@ -258,16 +261,19 @@ private fun SettingsRoot(
         item {
             SettingsGroup(title = stringResource(R.string.settings_connection_group)) {
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_power,
                     title = stringResource(R.string.boot_settings_title),
                     summary = stringResource(bootStatus),
                     onClick = { onOpenPage(SettingsPage.BOOT) },
                 )
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_auto,
                     title = stringResource(R.string.automation_settings_title),
                     summary = automationStatus,
                     onClick = { onOpenPage(SettingsPage.AUTOMATION) },
                 )
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_mesh,
                     title = stringResource(R.string.traffic_routing_title),
                     summary = stringResource(R.string.traffic_routing_summary),
                     onClick = { onOpenPage(SettingsPage.TRAFFIC_ROUTING) },
@@ -277,16 +283,19 @@ private fun SettingsRoot(
         item {
             SettingsGroup(title = stringResource(R.string.settings_application_group)) {
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_night,
                     title = stringResource(R.string.settings_appearance),
                     summary = if (dynamicColor) stringResource(R.string.settings_appearance_dynamic_summary, themeSummary) else themeSummary,
                     onClick = { onOpenPage(SettingsPage.APPEARANCE) },
                 )
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_transfer,
                     title = stringResource(R.string.configuration_transfer_title),
                     summary = stringResource(R.string.configuration_transfer_summary),
                     onClick = { onOpenPage(SettingsPage.CONFIGURATION) },
                 )
                 SettingsPreferenceRow(
+                    icon = R.drawable.ic_luna_info,
                     title = stringResource(R.string.about_title),
                     onClick = { onOpenPage(SettingsPage.ABOUT) },
                 )
@@ -484,15 +493,26 @@ private fun SettingsPreferenceContent(
     summary: String?,
     modifier: Modifier,
     enabled: Boolean = true,
+    icon: Int? = null,
     trailing: @Composable () -> Unit,
 ) {
     Row(
         modifier = modifier
             .heightIn(min = if (summary == null) 72.dp else 84.dp)
             .padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(40.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.medium)
+                    .padding(9.dp),
+            )
+        }
         Column(
             modifier = Modifier.weight(1f).alpha(if (enabled) 1f else 0.6f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -511,11 +531,12 @@ private fun SettingsPreferenceContent(
 }
 
 @Composable
-private fun SettingsPreferenceRow(title: String, summary: String? = null, onClick: () -> Unit) {
+private fun SettingsPreferenceRow(title: String, summary: String? = null, icon: Int? = null, onClick: () -> Unit) {
     SettingsPreferenceContent(
         title = title,
         summary = summary,
         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick),
+        icon = icon,
         trailing = { Chevron() },
     )
 }

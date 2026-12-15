@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal val ScreenContentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
@@ -68,8 +70,8 @@ internal fun StatusPill(
             content = colors.onPrimaryContainer
         }
         StatusTone.SUCCESS -> {
-            container = colors.secondaryContainer
-            content = colors.onSecondaryContainer
+            container = colors.primary
+            content = colors.onPrimary
         }
         StatusTone.WARNING -> {
             container = colors.tertiaryContainer
@@ -82,7 +84,7 @@ internal fun StatusPill(
     }
     Surface(
         modifier = modifier,
-        shape = CircleShape,
+        shape = MaterialTheme.shapes.small,
         color = container,
         contentColor = content,
     ) {
@@ -90,8 +92,6 @@ internal fun StatusPill(
             text = text,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -107,8 +107,13 @@ internal fun SectionCard(
     Card(
         modifier = modifier.widthIn(max = 760.dp).fillMaxWidth(),
         shape = if (compact) MaterialTheme.shapes.medium else MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .48f)),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (MaterialTheme.colorScheme.surface.luminance() > .5f) {
+                MaterialTheme.colorScheme.surfaceContainerLowest
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
         ),
     ) {
         Column(
@@ -124,9 +129,9 @@ internal fun SectionCard(
                     if (title != null) {
                         Text(
                             text = title,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics { heading() },
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     } else {
                         Spacer(Modifier.width(0.dp))
@@ -148,7 +153,7 @@ internal fun DataRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val stacked = LocalDensity.current.fontScale >= 1.3f ||
-        (monospace && (value.length > 28 || value.contains('\n')))
+        value.contains('\n') || value.length > 36 || (monospace && value.length > 18)
     if (stacked) {
         Column(
             modifier = modifier.fillMaxWidth(),
@@ -203,9 +208,9 @@ internal fun SectionHeader(
     ) {
         Text(
             text = title,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
         )
         trailing?.invoke()
     }
@@ -288,7 +293,7 @@ internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> 
             val active = index == selected
             Box(
                 modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                    .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
                     .selectable(selected = active, onClick = { onSelect(index) }, role = Role.Tab)
                     .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -296,7 +301,8 @@ internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> 
                 Text(
                     label,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }

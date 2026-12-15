@@ -156,10 +156,10 @@
     <string name="home_status_error">Connection error</string>
     <string name="home_desc_error">Something went wrong. Review diagnostics or try again.</string>
     <string name="home_desc_multi_error">No enabled network is connected. Review diagnostics or retry.</string>
-    <string name="home_add_network_title">No ZeroTier network yet</string>
-    <string name="home_add_network_body">Add a 16-character network ID to connect.</string>
-    <string name="home_enable_network_title">No networks enabled</string>
-    <string name="home_enable_network_body">Enable at least one saved network to join it with the session.</string>
+    <string name="home_add_network_title">Join your first network</string>
+    <string name="home_add_network_body">Enter a 16-character ZeroTier network ID to get started.</string>
+    <string name="home_enable_network_title">Choose a network</string>
+    <string name="home_enable_network_body">Enable one or more saved networks before connecting.</string>
     <string name="home_waiting_authorization_hint">If the network requires approval, authorize this node in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_node">If the network requires approval, authorize node %1$s in the ZeroTier controller.</string>
     <string name="home_waiting_authorization_hint_multi">%1$d network(s) are waiting for setup or authorization in the ZeroTier controller.</string>

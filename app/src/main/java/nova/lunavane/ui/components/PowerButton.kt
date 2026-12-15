@@ -28,7 +28,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
@@ -59,9 +58,9 @@ internal fun PowerButton(
     val failure = status.isFailure
 
     val containerColor = when {
-        connected -> colors.primaryContainer
+        connected -> colors.primary
         failure -> colors.errorContainer
-        else -> colors.surfaceContainerHigh
+        else -> colors.surfaceContainerLowest
     }
     val ringColor = when {
         connected -> colors.primary
@@ -70,9 +69,9 @@ internal fun PowerButton(
         else -> colors.outlineVariant
     }
     val iconColor = when {
-        connected -> colors.onPrimaryContainer
+        connected -> colors.onPrimary
         failure -> colors.onErrorContainer
-        enabled -> colors.onSurface
+        enabled -> colors.primary
         else -> colors.onSurfaceVariant
     }
 
@@ -105,7 +104,7 @@ internal fun PowerButton(
             .scale(scale)
             .alpha(if (enabled) 1f else 0.76f)
             .clip(CircleShape)
-            .background(containerColor)
+            .background(ringColor.copy(alpha = 0.09f))
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -122,7 +121,7 @@ internal fun PowerButton(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val strokeWidth = (size.minDimension * 0.016f).coerceAtLeast(1.5.dp.toPx())
-            val glyphStroke = (size.minDimension * 0.025f).coerceAtLeast(2.5.dp.toPx())
+            val glyphStroke = (size.minDimension * 0.029f).coerceAtLeast(2.5.dp.toPx())
             val radius = size.minDimension / 2f - strokeWidth / 2f - size.minDimension * 0.045f
             val center = center
             val arcTopLeft = Offset(center.x - radius, center.y - radius)
@@ -155,7 +154,10 @@ internal fun PowerButton(
                 )
             }
 
-            val glyphRadius = radius * 0.48f
+            drawCircle(ringColor.copy(alpha = .12f), radius * .88f)
+            drawCircle(containerColor, radius * .80f)
+            drawCircle(ringColor.copy(alpha = .35f), radius * .80f, style = Stroke(1.dp.toPx()))
+            val glyphRadius = radius * .35f
             drawArc(
                 color = iconColor,
                 startAngle = -50f,

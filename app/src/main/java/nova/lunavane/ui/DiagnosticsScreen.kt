@@ -5,7 +5,6 @@ import nova.lunavane.ui.components.ScreenTabs
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -800,27 +799,19 @@ private fun udpStatusLabel(state: TunnelUiState): String {
 private fun LogEntry(entry: DiagnosticEntry) {
     Column(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
         SelectionContainer {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Top,
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = Instant.ofEpochMilli(entry.timestampMillis)
                         .atZone(ZoneId.systemDefault())
                         .format(LogTimeFormatter),
-                    modifier = Modifier.width(64.dp),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                 )
-                Text(
-                    text = entry.message,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Text(text = entry.message, style = MaterialTheme.typography.bodyMedium)
             }
         }
         HorizontalDivider(

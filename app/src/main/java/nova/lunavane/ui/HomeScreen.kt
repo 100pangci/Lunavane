@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,9 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material3.Surface
-import androidx.compose.foundation.shape.CircleShape
+import nova.lunavane.ui.components.WelcomeOrbit
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,7 +44,6 @@ import nova.lunavane.SavedNetwork
 import nova.lunavane.TunnelUiState
 import nova.lunavane.automation.AutomationPause
 import nova.lunavane.automation.AutomationPhase
-import nova.lunavane.automation.AutomationReason
 import nova.lunavane.automation.AutomationState
 import nova.lunavane.ui.components.ClickableRow
 import nova.lunavane.ui.components.DataRow
@@ -150,7 +146,8 @@ internal fun HomeScreen(
             automationState.phase == AutomationPhase.PAUSED_BY_USER || status.isFailure
         val centerSetup = setup && !hasNotices
         val centerIdle = !setup && !state.tunnelActive && !actionPending && !hasNotices && automationHeadline == null
-        val buttonSize = if (maxHeight < 420.dp) 96.dp else 120.dp
+        val compactHome = maxHeight < 480.dp
+        val buttonSize = if (compactHome) 116.dp else 176.dp
         Box(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(ScreenContentPadding),
             contentAlignment = Alignment.TopCenter,
@@ -169,16 +166,7 @@ internal fun HomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(80.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(32.dp))
-                            }
-                        }
+                        WelcomeOrbit(compact = compactHome)
                         Spacer(Modifier.height(24.dp))
                         Text(
                             stringResource(if (hasNetworks) R.string.home_enable_network_title else R.string.home_add_network_title),
@@ -193,7 +181,7 @@ internal fun HomeScreen(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(24.dp))
-                        Button(onClick = if (hasNetworks) onOpenNetworks else onOpenAddNetwork, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Button(onClick = if (hasNetworks) onOpenNetworks else onOpenAddNetwork, modifier = Modifier.widthIn(min = 204.dp).heightIn(min = 54.dp)) {
                             if (!hasNetworks) {
                                 Icon(Icons.Filled.Add, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
@@ -211,7 +199,7 @@ internal fun HomeScreen(
                                 status = status,
                                 enabled = powerEnabled,
                                 contentDescription = powerDescription,
-                                stateDescription = connectionStatusLabel(status),
+                                stateDescription = automationHeadline?.takeUnless { state.tunnelActive } ?: connectionStatusLabel(status),
                                 onClick = {
                                     when {
                                         enabledCount == 0 -> onOpenNetworks()
@@ -230,7 +218,7 @@ internal fun HomeScreen(
                                     Text(
                                         text = if (!state.tunnelActive && automationHeadline != null) automationHeadline
                                             else connectionStatusLabel(shownStatus),
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        style = MaterialTheme.typography.headlineMedium,
                                         color = when {
                                             shownStatus.isFailure -> MaterialTheme.colorScheme.error
                                             shownStatus == ConnectionStatus.CONNECTED || (!state.tunnelActive && automationHeadline != null) -> MaterialTheme.colorScheme.primary
