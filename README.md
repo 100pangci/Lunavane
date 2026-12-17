@@ -1,5 +1,11 @@
 # Lunavane
 
+<a name="project-top"></a>
+
+<p align="center"><img src=".github/readme-banner.svg" width="100%" alt="Android / ZeroTier — Your networks, wherever you go"></p>
+
+<p align="center"><a href="#guide-3">构建和安装</a> &nbsp; · &nbsp; <a href="#guide-2">运行要求</a> &nbsp; · &nbsp; <a href="#guide-6">故障排查</a></p>
+
 Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier One Core 1.16.2、Android `VpnService`、Kotlin、Jetpack Compose 和 JNI/C++。它可以保存多个网络，在同一个 ZeroTier Core 和一个统一系统 TUN 中同时加入多个已启用网络，并把统一计算后的地址、路由、DNS profile 和 MTU 应用到该 TUN。
 
 项目仍在开发中。维护者已在一台 Android 真机上验证加入 ZeroTier 网络，并通过受管 LAN 路由访问局域网 NAS。设备、Android 版本、ZeroTier 网络配置和底层 UDP 连通性会影响实际结果；这项验证不代表所有环境均受支持。
@@ -31,6 +37,8 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 诊断页保留进程内事件日志，支持文本选择与复制、滚动查看和清空；缓冲区最多保留 100 条。设置页按外观、自动连接、高级设置和关于分组，流量与路由页面包括路由冲突规则；关于页面集中展示版本、项目说明、GitHub 仓库和第三方开源许可。流量诊断显示实际应用分流、安装路由、排除前缀、DNS 模式/传输和策略错误。
 - 提供自适应 Android 启动器图标。
 
+<a name="guide-2"></a>
+
 ## 运行要求
 
 - Android 8.0（API 26）或更新版本。
@@ -40,6 +48,8 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 应用显示名称为 **Lunavane**。安装包名：Debug 为 `nova.lunavane.debug`，Release 为 `nova.lunavane`，源码命名空间与安装包名一致，为 `nova.lunavane`。`versionName` 取最近的 `vX.Y.Z` 格式 Git 标签（去掉前缀 `v`，例如 `v1.2.3` → `1.2.3`）；没有可用标签时为 `0.0.0`。`versionCode` 取当前 Git 提交数：第一条提交为 `1`，之后每提交一次递增 `1`。发布版本请先打 `vX.Y.Z` 标签再构建。
 
 > 从旧包 `dev.nova.zerotier` 更换到新包名时，Android 会将新包视为独立应用，旧包的节点身份、网络 ID、Moon 记录和外观偏好不会自动迁移。新包首次启动会生成新的节点身份，需要在 ZeroTier 控制台重新授权；同包名且签名证书一致的 `nova.lunavane.debug` 可覆盖升级并保留数据；此前使用临时 CI 或不同本机 Debug 签名的安装包不兼容新的固定 CI 签名。Debug 包 `nova.lunavane.debug` 与 Release 包 `nova.lunavane` 也各自拥有独立的节点身份，请授权当前运行的那个节点。
+
+<a name="guide-3"></a>
 
 ## 构建和安装
 
@@ -200,6 +210,8 @@ Manifest 声明的权限：
 
 首页、网络页、诊断页和截图可能显示 ZeroTier 节点地址、虚拟地址及受管路由等信息；诊断日志会记录运行状态、网络状态和部分下一跳 IP。若在 Issue 或公开讨论中分享日志或截图，请遮盖网络 ID、节点地址、局域网/虚拟地址及其他可识别信息。不要分享身份目录或任何私钥。
 
+<a name="guide-6"></a>
+
 ## 故障排查
 
 - **一直等待网络配置**：确认网络 ID 正确且该网络已启用、节点已在控制器中授权，并检查设备是否能访问互联网及 ZeroTier 上游节点。某个网络等待授权时，其他已授权网络仍可继续工作。
@@ -309,3 +321,7 @@ adb logcat -s ZeroTierNova
 Lunavane 自行编写的实现代码、Android 资源和项目构建配置采用 Mozilla Public License 2.0（MPL-2.0），完整文本见 [`LICENSE`](LICENSE)。该许可证不适用于 vendored `app/src/main/cpp/zerotier/` 源码或 Gradle Wrapper 文件，也不会更改任何第三方文件原有的许可条件。
 
 ZeroTier Core、其依赖和 Gradle Wrapper 须遵守各自随附的许可证。归属与许可摘要见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 及各组件的许可证文件；分发或修改第三方代码时请保留其版权和许可声明。
+
+---
+
+<p align="center"><a href="https://github.com/100pangci">100pangci</a> &nbsp; · &nbsp; <a href="#project-top">↑ Lunavane</a></p>
