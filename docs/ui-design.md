@@ -18,6 +18,8 @@ Verify at 320, 360 and 411dp widths; landscape and tablet; dark/light and dynami
 - Networks: add, rename, delete, reorder, enable/disable, retry; details with IPv4/IPv6 and long routes; session and peer paths.
 - Infrastructure: Orbit/Deorbit, offline save, Planet and Moon files, file import/export and confirmation.
 - Settings: verify spacious preference rows and collapsing large title; navigate into each group and back; theme selection, boot dependency, trusted Wi-Fi permission and editor, routing categories, application selection and persistent save, route rules, configuration import preview/export, About and licenses. Check that long BSSID lists and controller route decisions are collapsed by default and expand independently.
+- In Settings, verify that Back returns from Trusted Wi-Fi to Automation, from route rules to traffic routing and from licenses to About. Each parent then returns to the settings overview. See [SettingsNavigationTest](../app/src/test/java/nova/lunavane/ui/SettingsNavigationTest.kt).
+- In the configuration preview, start with a file containing trusted Wi-Fi rules. Check that selecting overwrite enables the three import choices and switching back to merge preserves the checkboxes. Verify that applying rules keeps the local feature switch unchanged.
 - Diagnostics: overview, routes/conflicts, log tab, empty log, clear log.
 
 References: [AOSP settings guidelines](https://source.android.com/docs/core/settings/settings-guidelines), [frontend-design](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md), [Android adaptive layout](https://developer.android.com/design/ui/mobile/guides/layout-and-content/adapt-layout).

@@ -111,7 +111,7 @@
 
 ### 10. Planet 与 Moon World 文件
 
-1. 在 **设置 → Planet 与 Moon** 导入有效自定义 Planet，确认显示文件来源、World ID、timestamp、Root 和稳定端点；导出后比较文件字节内容。
+1. 在 **基础设施 → Planet 与 Moon** 导入有效自定义 Planet，确认显示文件来源、World ID、timestamp、Root 和稳定端点；导出后比较文件字节内容。
 2. 分别导入错误 World 类型、损坏文件和超出 Core 上限的文件，确认被拒绝且当前选中的有效 Planet/Moon 文件没有被覆盖。
 3. 导入同 ID 的新 World：有效签名更新可提交给 Core；签名无效、过旧或类型错误的更新被拒绝，旧文件保留。首次导入只检查结构和类型，不显示“来源已认证”。
 4. 在 VPN 运行时切换自定义 Planet、恢复官方 Planet，再删除自定义 Planet；每次确认 Core、TUN 和 UDP socket 完整重建，Node ID、已启用网络、路由规则和 Moon 请求保持。
