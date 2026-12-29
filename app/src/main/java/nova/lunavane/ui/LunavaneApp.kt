@@ -48,6 +48,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import nova.lunavane.BootStartupNotice
 import nova.lunavane.BootStartupSettings
@@ -348,6 +349,8 @@ internal fun LunavaneApp(
     }
 }
 
+internal fun useNavigationRail(availableWidth: Dp): Boolean = availableWidth - 80.dp >= 600.dp
+
 @Composable
 private fun AppScaffold(
     tab: AppTab,
@@ -358,7 +361,7 @@ private fun AppScaffold(
     content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit,
 ) {
     BoxWithConstraints(modifier) {
-        val rail = maxWidth >= 600.dp
+        val rail = useNavigationRail(maxWidth)
         val colors = MaterialTheme.colorScheme
         Row(Modifier.fillMaxSize()) {
             if (rail && !settingsOpen) {
