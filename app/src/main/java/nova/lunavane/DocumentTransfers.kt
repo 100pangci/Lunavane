@@ -2,12 +2,13 @@ package nova.lunavane
 
 import android.app.Application
 import android.net.Uri
-import android.provider.OpenableColumns
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import java.io.File
-import kotlinx.coroutines.Dispatchers
+import java.util.UUID
+import nova.lunavane.core.NativeCore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,16 +16,12 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nova.lunavane.automation.ConnectionAutomationStore
-import nova.lunavane.core.NativeCore
+import kotlinx.coroutines.delay
 import nova.lunavane.ui.AppearanceSettings
 
 internal sealed interface TransferEvent {
-    data class Choose(val configuration: Boolean, val name: String) : TransferEvent
     data class Configuration(val message: Int?, val error: Boolean) : TransferEvent
-    data class World(val message: Int, val restart: Boolean = false) : TransferEvent
-    data class MoonRemoved(val id: String) : TransferEvent
-    data class Imported(val planet: Boolean, val result: WorldImportResult) : TransferEvent
-    data class OnlineMoon(val id: String, val bytes: ByteArray, val source: String?) : TransferEvent
+    data class World(val message: Int) : TransferEvent
 }
 
 internal class DocumentTransfers(
@@ -37,20 +34,124 @@ internal class DocumentTransfers(
     val preview = MutableStateFlow<ConfigurationImportSession?>(null)
     val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private var refresh: Job? = null
-    private val documentIo = Dispatchers.IO.limitedParallelism(1)
 
     fun refreshInfrastructure() {
         refresh?.cancel()
         refresh = viewModelScope.launch {
-            infrastructure.value = withContext(documentIo) { WorldInfrastructureStore.snapshot(app) }
+            val snapshot = withContext(documentIo) {
+                runCatching { WorldInfrastructureStore.snapshot(app) }
+                    .onFailure { reportTransferFailure("World snapshot", it) }.getOrNull()
+            }
+            if (snapshot != null) infrastructure.value = snapshot
         }
     }
 
     private var working = false
-    val busy get() = working || saved.contains("token")
+    private var session: ExportSession? = null
+    private var expiry: Job? = null
+    val ready = MutableStateFlow<ExportSession?>(null)
+    val busy get() = working || session != null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { files.prune() }
+        val state = saved.get<Bundle>("export")
+        val token = state?.getString("token") ?: saved.remove<String>("token")
+        val configuration = state?.getBoolean("configuration") ?: (saved.remove<Boolean>("configuration") == true)
+        saved.remove<Boolean>("wifi")
+        val restored = if (state != null && token != null && state.containsKey("configuration")) {
+            ExportPhase.entries.find { it.name == state.getString("phase") }?.let {
+                ExportSession(token, configuration, state.getBoolean("wifi"), state.getString("name").orEmpty(),
+                    state.getLong("created"), it)
+            }
+        } else null
+        if (restored != null && restored.valid(System.currentTimeMillis())) {
+            // Register synchronously: ActivityResultRegistry may deliver before the IO check returns.
+            session = restored
+            scheduleExpiry(restored)
+        } else if (state != null || token != null) {
+            saved.remove<Bundle>("export")
+            queue.trySend(failed(configuration))
+            DiagnosticLog.append("Invalid or expired export session")
+        }
+        val active = session
+        viewModelScope.launch {
+            val recovered = withContext(documentIo) {
+                runCatching {
+                    if (active == null && token != null) files.discard(token)
+                    files.prune(active = active?.token)
+                    when {
+                        active == null || !files.available(active.token) -> null
+                        active.name == PENDING_PLANET -> active.copy(
+                            name = planetName(files.stagedWorld(active.token, NativeCore.maxWorldBytes())),
+                        )
+                        else -> active
+                    }
+                }.onFailure { reportTransferFailure("snapshot recovery", it) }.getOrNull()
+            }
+            if (active != null && session == active) {
+                if (recovered == null) abandon(active)
+                else if (active.phase == ExportPhase.READY) persist(recovered)
+            }
+        }
+    }
+
+    private fun persist(value: ExportSession, staged: Boolean = true) {
+        saved["export"] = Bundle().apply {
+            putString("token", value.token)
+            putString("phase", value.phase.name)
+            putString("name", value.name)
+            putBoolean("configuration", value.configuration)
+            putBoolean("wifi", value.wifi)
+            putLong("created", value.created)
+        }
+        session = value
+        ready.value = value.takeIf { staged && it.phase == ExportPhase.READY }
+    }
+
+    private fun scheduleExpiry(value: ExportSession) {
+        expiry = viewModelScope.launch {
+            delay((value.created + ExportSession.LIFETIME - System.currentTimeMillis()).coerceAtLeast(1))
+            session?.takeIf { it.token == value.token }?.let(::abandon)
+        }
+    }
+
+    // Both the launch and transition run on Main, without a suspension point.
+    fun launchPicker(value: ExportSession, launch: (String) -> Unit): Boolean {
+        if (session != value || ready.value != value) return false
+        if (!value.valid(System.currentTimeMillis())) {
+            abandon(value)
+            return false
+        }
+        try {
+            launch(value.name)
+        } catch (failure: Exception) {
+            reportTransferFailure("picker launch", failure)
+            abandon(value)
+            return false
+        }
+        persist(value.copy(phase = ExportPhase.WAITING))
+        return true
+    }
+
+    // Registry delivers pending results at STARTED. If this Activity is already
+    // resumed without a result, allow a short grace period for delayed delivery.
+    suspend fun recoverLostResult() {
+        val waiting = session?.takeIf { it.phase == ExportPhase.WAITING } ?: return
+        delay(5000)
+        if (session == waiting) abandon(waiting)
+    }
+
+    private fun clearSession() {
+        expiry?.cancel()
+        saved.remove<Bundle>("export")
+        session = null
+        ready.value = null
+    }
+
+    private fun abandon(value: ExportSession) {
+        clearSession()
+        documentScope.launch(documentIo) { files.discard(value.token) }
+        DiagnosticLog.append("Export session abandoned")
+        queue.trySend(failed(value.configuration))
     }
 
     fun currentConfiguration(appearance: AppearanceSettings, includeWifi: Boolean = true): ClientConfigurationDocument {
@@ -69,18 +170,20 @@ internal class DocumentTransfers(
         )
     }
 
-    private fun runTransfer(failure: TransferEvent, action: () -> TransferEvent) {
+    private fun runTransfer(failure: TransferEvent, durable: Boolean = false, action: () -> TransferEvent) {
         if (busy) {
             queue.trySend(TransferEvent.World(R.string.document_transfer_busy))
             return
         }
         working = true
-        viewModelScope.launch {
+        val scope = if (durable) documentScope else viewModelScope
+        scope.launch {
             val event = try {
                 withContext(documentIo) {
                     try {
                         action()
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        reportTransferFailure("transfer", error)
                         failure
                     }
                 }
@@ -108,110 +211,57 @@ internal class DocumentTransfers(
         }
     }
 
-    fun importWorld(uri: Uri, planet: Boolean) {
-        runTransfer(TransferEvent.World(R.string.infrastructure_import_read_failed)) {
-            val resolver = app.contentResolver
-            val bytes = checkNotNull(resolver.openInputStream(uri)).use {
-                it.readLimited(NativeCore.maxWorldBytes().coerceAtLeast(1))
-            }
-            val source = runCatching {
-                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                }
-            }.getOrNull()
-            if (planet) {
-                TransferEvent.Imported(true, WorldInfrastructureStore.importPlanet(app, bytes, source))
-            } else {
-                val info = WorldInfrastructureStore.inspect(bytes)
-                when {
-                    info?.type != WorldType.MOON -> TransferEvent.World(R.string.infrastructure_world_invalid)
-                    TunnelState.state.value.tunnelActive -> TransferEvent.OnlineMoon(info.worldId, bytes, source)
-                    else -> TransferEvent.Imported(false, WorldInfrastructureStore.importMoonOffline(app, bytes, source))
-                }
-            }
-        }
-    }
-
-    fun usePlanet(custom: Boolean) {
-        runTransfer(TransferEvent.World(R.string.infrastructure_storage_failed)) {
-            when {
-                custom && WorldInfrastructureStore.useCustomPlanet(app) ->
-                    TransferEvent.World(R.string.infrastructure_planet_custom_selected, restart = true)
-                custom -> TransferEvent.World(R.string.infrastructure_planet_custom_unavailable)
-                WorldInfrastructureStore.useOfficialPlanet(app) ->
-                    TransferEvent.World(R.string.infrastructure_planet_official_selected, restart = true)
-                else -> TransferEvent.World(R.string.infrastructure_storage_failed)
-            }
-        }
-    }
-
-    fun deleteCustomPlanet() {
-        runTransfer(TransferEvent.World(R.string.infrastructure_planet_delete_failed)) {
-            val selected = WorldInfrastructureStore.customPlanetSelected(app)
-            if (WorldInfrastructureStore.deleteCustomPlanet(app)) {
-                TransferEvent.World(R.string.infrastructure_planet_deleted, restart = true)
-            } else {
-                TransferEvent.World(
-                    R.string.infrastructure_planet_delete_failed,
-                    restart = selected && !WorldInfrastructureStore.customPlanetSelected(app),
-                )
-            }
-        }
-    }
-
-    fun removeOfflineMoon(id: String) {
-        runTransfer(TransferEvent.World(R.string.infrastructure_moon_import_failed)) {
-            check(!TunnelState.state.value.tunnelActive && WorldInfrastructureStore.removeMoonFileOffline(app, id))
-            TransferEvent.MoonRemoved(id)
-        }
-    }
+    val worlds = WorldOperations(app)
 
     fun exportConfiguration(appearance: AppearanceSettings, includeWifi: Boolean) {
-        prepare(true, includeWifi) {
-            val document = currentConfiguration(appearance, includeWifi)
-            "lunavane-config.json" to ClientConfigurationCodec.encode(document).toByteArray()
+        prepare(true, includeWifi, "lunavane-config.json") {
+            ClientConfigurationCodec.encode(currentConfiguration(appearance, includeWifi)).toByteArray()
         }
+    }
+
+    private companion object {
+        const val PENDING_PLANET = "planet.world"
+    }
+
+    private fun planetName(bytes: ByteArray): String {
+        val id = WorldInfrastructureStore.inspect(bytes)?.worldId ?: "planet"
+        return "planet-$id.world"
     }
 
     fun exportWorld(moonId: String? = null) {
-        prepare(false, false) {
-            if (moonId == null) {
-                val bytes = checkNotNull(WorldInfrastructureStore.readPlanetBytes(app))
-                val id = WorldInfrastructureStore.inspect(bytes)?.worldId ?: "planet"
-                "planet-$id.world" to bytes
-            } else {
-                val id = checkNotNull(normalizeWorldId(moonId))
-                "moon-$id.moon" to checkNotNull(WorldInfrastructureStore.readMoonBytes(app, id))
-            }
+        if (moonId == null) {
+            prepare(false, false, PENDING_PLANET) { checkNotNull(WorldInfrastructureStore.readPlanetBytes(app)) }
+        } else {
+            val id = normalizeWorldId(moonId) ?: return
+            prepare(false, false, "moon-$id.moon") { checkNotNull(WorldInfrastructureStore.readMoonBytes(app, id)) }
         }
     }
 
-    private fun prepare(configuration: Boolean, wifi: Boolean, create: () -> Pair<String, ByteArray>) {
+    private fun prepare(configuration: Boolean, wifi: Boolean, name: String, create: () -> ByteArray) {
         if (busy) {
             queue.trySend(TransferEvent.World(R.string.document_transfer_busy))
             return
         }
-        working = true
+        // onSaveInstanceState may run while staging on IO. Reserve the token first;
+        // restoration only accepts a complete, atomically published snapshot.
+        val value = ExportSession(UUID.randomUUID().toString(), configuration, wifi, name, System.currentTimeMillis())
+        persist(value, staged = false)
+        scheduleExpiry(value)
         viewModelScope.launch {
-            try {
-                val staged = withContext(documentIo) {
-                    runCatching {
-                        val (name, bytes) = create()
-                        name to files.stage(bytes)
-                    }.getOrNull()
-                }
-                if (staged == null) {
-                    DiagnosticLog.append("Could not prepare document export")
-                    queue.send(if (configuration) failed(true) else TransferEvent.World(R.string.infrastructure_export_unavailable))
-                    return@launch
-                }
-                saved["token"] = staged.second
-                saved["wifi"] = wifi
-                saved["configuration"] = configuration
-                working = false
-                queue.send(TransferEvent.Choose(configuration, staged.first))
-            } finally {
-                working = false
+            val staged = withContext(documentIo) {
+                runCatching {
+                    val bytes = create()
+                    val filename = if (name == PENDING_PLANET) planetName(bytes) else name
+                    files.stage(bytes, value.token)
+                    value.copy(name = filename)
+                }.onFailure { reportTransferFailure("export staging", it) }.getOrNull()
+            }
+            if (session != value) return@launch
+            if (staged == null) {
+                clearSession()
+                queue.send(if (configuration) failed(true) else TransferEvent.World(R.string.infrastructure_export_unavailable))
+            } else {
+                persist(staged)
             }
         }
     }
@@ -222,23 +272,23 @@ internal class DocumentTransfers(
         TransferEvent.World(R.string.infrastructure_export_failed)
     }
 
-    fun finish(configuration: Boolean, uri: Uri?, launchFailed: Boolean = false) {
-        val token = saved.remove<String>("token")
-        val wifi = saved.remove<Boolean>("wifi") == true
-        val matches = saved.remove<Boolean>("configuration") == configuration
-        if (token == null || !matches) {
-            DiagnosticLog.append("Document export session unavailable")
-            if (token != null) viewModelScope.launch(Dispatchers.IO) { files.discard(token) }
+    fun finish(configuration: Boolean, uri: Uri?) {
+        val value = session
+        if (value == null || value.configuration != configuration || value.phase != ExportPhase.WAITING) {
+            DiagnosticLog.append("Unexpected document picker result")
             queue.trySend(failed(configuration))
             return
         }
+        if (!value.valid(System.currentTimeMillis())) return abandon(value)
+        clearSession()
+        val token = value.token
+        val wifi = value.wifi
         if (uri == null) {
-            viewModelScope.launch(Dispatchers.IO) { files.discard(token) }
-            DiagnosticLog.append(if (launchFailed) "Could not open document picker" else "Document export cancelled")
-            if (launchFailed) queue.trySend(failed(configuration))
+            documentScope.launch(documentIo) { files.discard(token) }
+            DiagnosticLog.append("Document export cancelled")
             return
         }
-        runTransfer(failed(configuration)) {
+        runTransfer(failed(configuration), durable = true) {
             try {
                 files.write(token) { app.contentResolver.openOutputStream(uri, "wt") }
             } catch (failure: Exception) {

@@ -25,26 +25,31 @@ internal class TransferFiles(private val directory: File) {
         return File(directory, token)
     }
 
-    fun stage(bytes: ByteArray): String {
+    fun stage(bytes: ByteArray, token: String = UUID.randomUUID().toString()): String {
         check(directory.isDirectory || directory.mkdirs())
-        val token = UUID.randomUUID().toString()
         val target = file(token)
+        val pending = File(directory, "$token.tmp")
         try {
-            target.writeBytes(bytes)
+            pending.writeBytes(bytes)
+            check(pending.renameTo(target))
             return token
         } catch (failure: Exception) {
-            target.delete()
+            pending.delete()
             throw failure
         }
     }
+
+    fun stagedWorld(token: String, limit: Int) = file(token).inputStream().use { it.readLimited(limit) }
+
+    fun available(token: String): Boolean = file(token).let { it.isFile && it.length() > 0 }
 
     fun discard(token: String) {
         file(token).delete()
     }
 
-    fun prune(now: Long = System.currentTimeMillis()) {
+    fun prune(now: Long = System.currentTimeMillis(), active: String? = null) {
         directory.listFiles()?.forEach {
-            if (it.lastModified() < now - 86_400_000L) it.delete()
+            if (it.name != active && it.lastModified() < now - 86_400_000L) it.delete()
         }
     }
 
@@ -58,5 +63,23 @@ internal class TransferFiles(private val directory: File) {
         } finally {
             source.delete()
         }
+    }
+}
+
+internal enum class ExportPhase { READY, WAITING }
+
+internal data class ExportSession(
+    val token: String,
+    val configuration: Boolean,
+    val wifi: Boolean,
+    val name: String,
+    val created: Long,
+    val phase: ExportPhase = ExportPhase.READY,
+) {
+    fun valid(now: Long): Boolean = name.isNotBlank() && created > 0 && created <= now &&
+        now - created < LIFETIME && runCatching { UUID.fromString(token).toString() == token }.getOrDefault(false)
+
+    companion object {
+        const val LIFETIME = 48 * 60 * 60 * 1000L
     }
 }

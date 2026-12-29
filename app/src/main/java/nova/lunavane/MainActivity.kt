@@ -46,6 +46,8 @@ import nova.lunavane.vpn.ZeroTierVpnService
 import nova.lunavane.vpn.stopRequestCompleted
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
@@ -118,7 +120,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val worldDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) transfers.importWorld(uri, pendingWorldDocumentKind == WorldDocumentKind.PLANET)
+        if (uri != null) transfers.worlds.importWorld(uri, pendingWorldDocumentKind == WorldDocumentKind.PLANET)
     }
     private val worldDocumentWriter = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -130,6 +132,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch { transfers.recoverLostResult() }
+                launch {
+                    TunnelState.state.map { it.worldRevision }.distinctUntilChanged().collect {
+                        transfers.refreshInfrastructure()
+                    }
+                }
+                launch {
+                    transfers.ready.collect { session ->
+                        if (session != null) {
+                            val writer = if (session.configuration) configurationDocumentWriter else worldDocumentWriter
+                            transfers.launchPicker(session) { writer.launch(it) }
+                        }
+                    }
+                }
                 transfers.events.collect(::handleTransfer)
             }
         }
@@ -193,12 +209,6 @@ class MainActivity : ComponentActivity() {
                     val trafficRoutingApplyFailedState by trafficRoutingApplyFailed.collectAsState()
                     LaunchedEffect(automationRuntime) {
                         automationState.value = automationRuntime
-                    }
-
-                    LaunchedEffect(state.infrastructureMessage, state.importedMoonIds) {
-                        if (state.infrastructureMessage.isNotBlank()) {
-                            transfers.refreshInfrastructure()
-                        }
                     }
 
                     LaunchedEffect(
@@ -423,12 +433,12 @@ class MainActivity : ComponentActivity() {
                         onDismissBootNotice = ::dismissBootNotice,
                         onImportPlanet = { launchWorldImport(WorldDocumentKind.PLANET) },
                         onExportPlanet = { transfers.exportWorld() },
-                        onUseOfficialPlanet = { transfers.usePlanet(false) },
-                        onUseCustomPlanet = { transfers.usePlanet(true) },
-                        onDeleteCustomPlanet = transfers::deleteCustomPlanet,
+                        onUseOfficialPlanet = { transfers.worlds.usePlanet(false) },
+                        onUseCustomPlanet = { transfers.worlds.usePlanet(true) },
+                        onDeleteCustomPlanet = transfers.worlds::deleteCustomPlanet,
                         onImportMoon = { launchWorldImport(WorldDocumentKind.MOON) },
                         onExportMoon = { transfers.exportWorld(it) },
-                        onDeleteMoonFile = ::deleteMoonFileLocally,
+                        onDeleteMoonFile = transfers.worlds::removeMoon,
                         onDeorbitManagedMoon = ::deorbitManagedMoon,
                         onConnect = ::connectAll,
                         onDisconnect = ::disconnectAll,
@@ -473,7 +483,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
-        transfers.refreshInfrastructure()
         trafficRouting.value = TrafficRoutingStore.load(this).config
         // Location permission or the system location switch may have changed while the
         // user was in system settings; re-evaluate before showing the trusted-Wi-Fi page.
@@ -971,70 +980,13 @@ class MainActivity : ComponentActivity() {
 
     private fun handleTransfer(event: TransferEvent) {
         when (event) {
-            is TransferEvent.Choose -> {
-                val writer = if (event.configuration) configurationDocumentWriter else worldDocumentWriter
-                runCatching { writer.launch(event.name) }.onFailure {
-                    transfers.finish(event.configuration, null, launchFailed = true)
-                }
-            }
             is TransferEvent.Configuration -> setConfigurationMessage(event.message, event.error)
-            is TransferEvent.World -> {
-                showInfrastructureMessage(event.message)
-                if (event.restart) restartInfrastructureSessionIfActive()
-            }
-            is TransferEvent.MoonRemoved -> {
-                TunnelState.update { it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this)) }
-                showInfrastructureMessage(R.string.infrastructure_moon_local_file_removed, event.id)
-            }
-            is TransferEvent.Imported -> when (val result = event.result) {
-                is WorldImportResult.Failure -> showWorldImportFailure(result.reason)
-                is WorldImportResult.Success -> if (event.planet) {
-                    showInfrastructureMessage(R.string.infrastructure_planet_imported)
-                    restartInfrastructureSessionIfActive()
-                } else {
-                    TunnelState.update { it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this)) }
-                    showInfrastructureMessage(R.string.infrastructure_moon_imported_offline)
-                }
-            }
-            is TransferEvent.OnlineMoon -> runCatching {
-                startService(
-                    Intent(this, ZeroTierVpnService::class.java)
-                        .setAction(ZeroTierVpnService.ACTION_IMPORT_MOON)
-                        .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, event.id)
-                        .putExtra(ZeroTierVpnService.EXTRA_WORLD_BYTES, event.bytes)
-                        .putExtra(ZeroTierVpnService.EXTRA_WORLD_SOURCE, event.source),
-                )
-                showInfrastructureMessage(R.string.infrastructure_moon_import_submitted)
-            }.onFailure { showInfrastructureMessage(R.string.infrastructure_moon_import_failed) }
+            is TransferEvent.World -> showInfrastructureMessage(event.message)
         }
     }
 
-    private fun showWorldImportFailure(reason: WorldImportFailure) {
-        val message = when (reason) {
-            WorldImportFailure.TOO_LARGE -> R.string.infrastructure_world_too_large
-            WorldImportFailure.INVALID_WORLD -> R.string.infrastructure_world_invalid
-            WorldImportFailure.WRONG_TYPE -> R.string.infrastructure_world_wrong_type
-            WorldImportFailure.INVALID_UPDATE_SIGNATURE -> R.string.infrastructure_world_update_rejected
-            WorldImportFailure.STORAGE_ERROR -> R.string.infrastructure_storage_failed
-        }
-        showInfrastructureMessage(message)
-    }
-
-    private fun showInfrastructureMessage(messageRes: Int, vararg arguments: Any) {
-        TunnelState.update { it.copy(infrastructureMessage = getString(messageRes, *arguments)) }
-        transfers.refreshInfrastructure()
-    }
-
-    private fun restartInfrastructureSessionIfActive() {
-        if (!TunnelState.state.value.tunnelActive) return
-        runCatching {
-            startService(
-                Intent(this, ZeroTierVpnService::class.java)
-                    .setAction(ZeroTierVpnService.ACTION_RESTART_INFRASTRUCTURE),
-            )
-        }.onFailure {
-            showInfrastructureMessage(R.string.infrastructure_restart_failed)
-        }
+    private fun showInfrastructureMessage(messageRes: Int) {
+        TunnelState.update { it.copy(infrastructureMessage = getString(messageRes)) }
     }
 
     private fun persistAutomationSnapshot(
@@ -1211,11 +1163,11 @@ class MainActivity : ComponentActivity() {
         appearance.value = updated.appearance
         TunnelState.update {
             it.copy(
+                worldRevision = it.worldRevision + 1,
                 moonSeeds = MoonStore.read(this),
                 importedMoonIds = MoonStore.readImportedWorldIds(this),
             )
         }
-        transfers.refreshInfrastructure()
         automationSnapshot.value = ConnectionAutomationStore.read(this)
         ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
         configurationImportPreview.value = null
@@ -1223,23 +1175,6 @@ class MainActivity : ComponentActivity() {
         DiagnosticLog.append("Imported client configuration using ${mode.name.lowercase()} mode")
         if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
         return true
-    }
-
-    private fun deleteMoonFileLocally(worldId: String) {
-        val normalized = normalizeWorldId(worldId) ?: return
-        if (TunnelState.state.value.tunnelActive) {
-            runCatching {
-                startService(
-                    Intent(this, ZeroTierVpnService::class.java)
-                        .setAction(ZeroTierVpnService.ACTION_REMOVE_MOON_FILE)
-                        .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, normalized),
-                )
-            }.onFailure {
-                showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
-            }
-            return
-        }
-        transfers.removeOfflineMoon(normalized)
     }
 
     private fun deorbitManagedMoon(worldId: String) {
