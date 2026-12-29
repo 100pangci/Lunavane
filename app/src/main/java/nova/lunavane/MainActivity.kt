@@ -3,15 +3,15 @@ package nova.lunavane
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.provider.OpenableColumns
+import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,7 +26,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import nova.lunavane.core.NativeCore
 import nova.lunavane.ui.AppearanceSettings
 import nova.lunavane.ui.LunavaneApp
 import nova.lunavane.ui.NovaTheme
@@ -47,10 +46,9 @@ import nova.lunavane.vpn.ZeroTierVpnService
 import nova.lunavane.vpn.stopRequestCompleted
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
@@ -86,8 +84,9 @@ class MainActivity : ComponentActivity() {
     private val preferences by lazy { getSharedPreferences(PREFERENCES, MODE_PRIVATE) }
     private val networkProfiles = MutableStateFlow(NetworkProfileState())
     private val trafficRouting = MutableStateFlow(TrafficRoutingConfig())
-    private val installedApplications = MutableStateFlow(InstalledApplicationList())
-    private val configurationImportPreview = MutableStateFlow<ConfigurationImportSession?>(null)
+    private val installedApps by lazy { InstalledAppRepository(lifecycleScope) }
+    private val transfers by viewModels<DocumentTransfers>()
+    private val configurationImportPreview get() = transfers.preview
     private val configurationImportError = MutableStateFlow<String?>(null)
 
     /**
@@ -95,11 +94,6 @@ class MainActivity : ComponentActivity() {
      * screen never has to compare localized strings to decide a colour.
      */
     private val configurationMessageIsError = MutableStateFlow(false)
-    private val packageLoadExecutor = Executors.newSingleThreadExecutor()
-    private val packageLoadSequence = AtomicLong()
-    private val configurationIoExecutor = Executors.newSingleThreadExecutor()
-    private val configurationIoSequence = AtomicLong()
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingAction = MutableStateFlow<PendingAction?>(null)
     private val permissionPending = MutableStateFlow(false)
     private val permissionDenied = MutableStateFlow(false)
@@ -111,39 +105,50 @@ class MainActivity : ComponentActivity() {
     private val trafficRoutingApplying = MutableStateFlow(false)
     private val trafficRoutingApplyFailed = MutableStateFlow(false)
     private var trafficRoutingSyncRequestId = 0L
-    private val wifiPermissionDenied = MutableStateFlow(false)
-    private val wifiLocationOff = MutableStateFlow(false)
-    private val wifiBackgroundLocationMissing = MutableStateFlow(false)
     private val bootNotice = MutableStateFlow<BootStartupNotice?>(null)
-    private val infrastructure = MutableStateFlow(InfrastructureSnapshot(false, null))
     private val markedUsedNetworkIds = mutableSetOf<String>()
     private var routeRuleSyncPending = false
     private var pendingWorldDocumentKind = WorldDocumentKind.PLANET
-    private var pendingExportBytes: ByteArray? = null
-    private var pendingConfigurationExportBytes: ByteArray? = null
 
     private val configurationDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importConfigurationDocument(uri)
+        if (uri != null) transfers.importConfiguration(uri)
     }
     private val configurationDocumentWriter = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri != null) writeConfigurationDocument(uri)
-        else pendingConfigurationExportBytes = null
+        transfers.finish(true, uri)
     }
 
     private val worldDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importWorldDocument(uri, pendingWorldDocumentKind)
+        if (uri != null) transfers.worlds.importWorld(uri, pendingWorldDocumentKind == WorldDocumentKind.PLANET)
     }
     private val worldDocumentWriter = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri != null) writeWorldDocument(uri)
-        else pendingExportBytes = null
+        transfers.finish(false, uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch { transfers.recoverLostResult() }
+                launch {
+                    TunnelState.state.map { it.worldRevision }.distinctUntilChanged().collect {
+                        transfers.refreshInfrastructure()
+                    }
+                }
+                launch {
+                    transfers.ready.collect { session ->
+                        if (session != null) {
+                            val writer = if (session.configuration) configurationDocumentWriter else worldDocumentWriter
+                            transfers.launchPicker(session) { writer.launch(it) }
+                        }
+                    }
+                }
+                transfers.events.collect(::handleTransfer)
+            }
+        }
         pendingWorldDocumentKind = savedInstanceState
             ?.getString(KEY_WORLD_DOCUMENT_KIND)
             ?.let { runCatching { WorldDocumentKind.valueOf(it) }.getOrNull() }
@@ -152,15 +157,13 @@ class MainActivity : ComponentActivity() {
         val routingLoad = TrafficRoutingStore.load(this)
         trafficRouting.value = routingLoad.config
         routingLoad.error?.let(DiagnosticLog::append)
-        loadInstalledApplications()
         appearance.value = readAppearance()
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
         automationSnapshot.value = ConnectionAutomationStore.read(this)
         val automationController = ConnectionAutomationRuntime.ensureStarted(this)
         automationState.value = automationController.currentState
-        updateWifiPermissionState()
+        wifiPermissions.updateWifiPermissionState()
         enableEdgeToEdge()
         TunnelState.update {
             it.copy(
@@ -182,7 +185,7 @@ class MainActivity : ComponentActivity() {
                     val diagnostics by DiagnosticLog.entries.collectAsState()
                     val profileState by networkProfiles.collectAsState()
                     val trafficRoutingState by trafficRouting.collectAsState()
-                    val installedApplicationsState by installedApplications.collectAsState()
+                    val installedApplicationsState by installedApps.state.collectAsState()
                     val configurationPreviewState by configurationImportPreview.collectAsState()
                     val configurationErrorState by configurationImportError.collectAsState()
                     val configurationErrorIsFailure by configurationMessageIsError.collectAsState()
@@ -191,11 +194,11 @@ class MainActivity : ComponentActivity() {
                     val wasPermissionDenied by permissionDenied.collectAsState()
                     val bootSettingsState by bootSettings.collectAsState()
                     val bootNoticeState by bootNotice.collectAsState()
-                    val infrastructureState by infrastructure.collectAsState()
+                    val infrastructureState by transfers.infrastructure.collectAsState()
                     val automationSettingsState by automationSnapshot.collectAsState()
-                    val wifiDeniedState by wifiPermissionDenied.collectAsState()
-                    val wifiLocationOffState by wifiLocationOff.collectAsState()
-                    val wifiBackgroundMissingState by wifiBackgroundLocationMissing.collectAsState()
+                    val wifiDeniedState by wifiPermissions.wifiPermissionDenied.collectAsState()
+                    val wifiLocationOffState by wifiPermissions.wifiLocationOff.collectAsState()
+                    val wifiBackgroundMissingState by wifiPermissions.wifiBackgroundLocationMissing.collectAsState()
                     val automationController = remember {
                         ConnectionAutomationRuntime.ensureStarted(this@MainActivity)
                     }
@@ -206,12 +209,6 @@ class MainActivity : ComponentActivity() {
                     val trafficRoutingApplyFailedState by trafficRoutingApplyFailed.collectAsState()
                     LaunchedEffect(automationRuntime) {
                         automationState.value = automationRuntime
-                    }
-
-                    LaunchedEffect(state.infrastructureMessage, state.importedMoonIds) {
-                        if (state.infrastructureMessage.isNotBlank()) {
-                            infrastructure.value = WorldInfrastructureStore.snapshot(this@MainActivity)
-                        }
                     }
 
                     LaunchedEffect(
@@ -429,19 +426,19 @@ class MainActivity : ComponentActivity() {
                         onSetTrustedProfileEnabled = ::setTrustedProfileEnabled,
                         onPauseAutomation = ::pauseAutomation,
                         onResumeAutomation = ::resumeAutomation,
-                        onRequestWifiPermission = ::requestWifiPermission,
-                        onRequestBackgroundLocation = ::requestBackgroundLocation,
-                        onOpenLocationSettings = ::openLocationSettings,
-                        onRefreshWifiIdentity = ::refreshWifiIdentity,
+                        onRequestWifiPermission = wifiPermissions::requestWifiPermission,
+                        onRequestBackgroundLocation = wifiPermissions::requestBackgroundLocation,
+                        onOpenLocationSettings = wifiPermissions::openLocationSettings,
+                        onRefreshWifiIdentity = wifiPermissions::refreshWifiIdentity,
                         onDismissBootNotice = ::dismissBootNotice,
-                        onImportPlanet = ::launchPlanetImport,
-                        onExportPlanet = ::exportPlanet,
-                        onUseOfficialPlanet = ::useOfficialPlanet,
-                        onUseCustomPlanet = ::useCustomPlanet,
-                        onDeleteCustomPlanet = ::deleteCustomPlanet,
-                        onImportMoon = ::launchMoonImport,
-                        onExportMoon = ::exportMoon,
-                        onDeleteMoonFile = ::deleteMoonFileLocally,
+                        onImportPlanet = { launchWorldImport(WorldDocumentKind.PLANET) },
+                        onExportPlanet = { transfers.exportWorld() },
+                        onUseOfficialPlanet = { transfers.worlds.usePlanet(false) },
+                        onUseCustomPlanet = { transfers.worlds.usePlanet(true) },
+                        onDeleteCustomPlanet = transfers.worlds::deleteCustomPlanet,
+                        onImportMoon = { launchWorldImport(WorldDocumentKind.MOON) },
+                        onExportMoon = { transfers.exportWorld(it) },
+                        onDeleteMoonFile = transfers.worlds::removeMoon,
                         onDeorbitManagedMoon = ::deorbitManagedMoon,
                         onConnect = ::connectAll,
                         onDisconnect = ::disconnectAll,
@@ -450,7 +447,7 @@ class MainActivity : ComponentActivity() {
                         onRetryNetwork = ::retryNetwork,
                         onSetRouteRule = ::setRouteRule,
                         onSaveTrafficRouting = ::saveTrafficRouting,
-                        onReloadApplications = ::loadInstalledApplications,
+                        onReloadApplications = { installedApps.reload(packageManager) },
                         onImportConfiguration = ::launchConfigurationImport,
                         onExportConfiguration = ::launchConfigurationExport,
                         onDismissConfigurationPreview = ::dismissConfigurationPreview,
@@ -486,59 +483,17 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         bootSettings.value = BootStartupStore.read(this)
         bootNotice.value = BootStartupStore.pendingNotice(this)
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
         trafficRouting.value = TrafficRoutingStore.load(this).config
         // Location permission or the system location switch may have changed while the
         // user was in system settings; re-evaluate before showing the trusted-Wi-Fi page.
-        updateWifiPermissionState()
+        wifiPermissions.updateWifiPermissionState()
         ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
-        loadInstalledApplications()
+        installedApps.reload(packageManager)
     }
 
     override fun onStop() {
         AutomationAppVisibility.update(false)
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        packageLoadSequence.incrementAndGet()
-        configurationIoSequence.incrementAndGet()
-        packageLoadExecutor.shutdownNow()
-        configurationIoExecutor.shutdownNow()
-        super.onDestroy()
-    }
-
-    private fun loadInstalledApplications() {
-        val request = packageLoadSequence.incrementAndGet()
-        installedApplications.value = installedApplications.value.copy(loading = true, queryFailed = false)
-        runCatching {
-            packageLoadExecutor.execute {
-                val result = runCatching {
-                    val applications = packageManager.getInstalledApplications(0)
-                        .map { info ->
-                            InstalledApplication(
-                                packageName = info.packageName,
-                                label = runCatching { info.loadLabel(packageManager).toString() }
-                                    .getOrDefault(info.packageName),
-                                isSystem = info.flags and (ApplicationInfo.FLAG_SYSTEM or
-                                    ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
-                            )
-                        }
-                        .sortedWith(compareBy<InstalledApplication, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
-                            .thenBy(InstalledApplication::packageName))
-                    InstalledApplicationList(applications = applications, loading = false)
-                }.getOrElse {
-                    InstalledApplicationList(loading = false, queryFailed = true)
-                }
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed && packageLoadSequence.get() == request) {
-                        installedApplications.value = result
-                    }
-                }
-            }
-        }.onFailure {
-            installedApplications.value = InstalledApplicationList(loading = false, queryFailed = true)
-        }
     }
 
     private fun saveTrafficRouting(config: TrafficRoutingConfig): Boolean {
@@ -874,51 +829,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Grants the location permissions Android needs to read the connected Wi-Fi
-     * identity. Requested only when the user turns trusted Wi-Fi on, never at
-     * startup; mobile-data auto-connect never depends on it.
-     */
-    private val wifiIdentityPermission = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
-        DiagnosticLog.append(
-            if (granted) {
-                "Wi-Fi identity permission granted"
-            } else {
-                "Wi-Fi identity permission was not granted; trusted Wi-Fi stays unmatched"
-            },
-        )
-        updateWifiPermissionState()
-        if (granted && !WifiIdentityReader.locationEnabled(this)) {
-            openLocationSettings()
-        }
-        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
-        // "All the time" is a separate step on Android 11+ that leaves the app for
-        // the system settings page. It is offered as an explicit action on the
-        // trusted-Wi-Fi page (see the missing-background-location notice) instead of
-        // being launched right after every foreground grant.
-    }
-
-    /**
-     * `ACCESS_BACKGROUND_LOCATION` cannot be requested together with fine location.
-     * On Android 11+ the request opens the system location settings page instead of
-     * showing a dialog, and the result arrives through this callback as well.
-     */
-    private val backgroundLocationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        DiagnosticLog.append(
-            if (granted) {
-                "Background Wi-Fi identity access granted"
-            } else {
-                "Background Wi-Fi identity access was not granted; " +
-                    "trusted Wi-Fi matching only works while the app is visible"
-            },
-        )
-        updateWifiPermissionState()
-        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
+    private val wifiPermissions = AutomationPermissionCoordinator(this) {
+        automationSnapshot.value.settings.trustedWifiEnabled
     }
 
     private fun markPermissionDenied() {
@@ -1059,184 +971,22 @@ class MainActivity : ComponentActivity() {
         bootNotice.value = null
     }
 
-    private fun launchPlanetImport() {
-        pendingWorldDocumentKind = WorldDocumentKind.PLANET
-        worldDocumentPicker.launch(arrayOf("application/octet-stream", "*/*"))
+    private fun launchWorldImport(kind: WorldDocumentKind) {
+        if (transfers.busy) return showInfrastructureMessage(R.string.document_transfer_busy)
+        pendingWorldDocumentKind = kind
+        runCatching { worldDocumentPicker.launch(arrayOf("application/octet-stream", "*/*")) }
+            .onFailure { showInfrastructureMessage(R.string.infrastructure_import_read_failed) }
     }
 
-    private fun launchMoonImport() {
-        pendingWorldDocumentKind = WorldDocumentKind.MOON
-        worldDocumentPicker.launch(arrayOf("application/octet-stream", "*/*"))
-    }
-
-    private fun importWorldDocument(uri: Uri, kind: WorldDocumentKind) {
-        val bytes = try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                val limit = NativeCore.maxWorldBytes().coerceAtLeast(1)
-                val output = ByteArrayOutputStream(minOf(limit, 4096))
-                val buffer = ByteArray(4096)
-                var total = 0
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    if (total > limit) throw IOException("World file exceeds the Core limit")
-                    output.write(buffer, 0, count)
-                }
-                output.toByteArray()
-            } ?: throw IOException("The selected document could not be opened")
-        } catch (_: Exception) {
-            showInfrastructureMessage(R.string.infrastructure_import_read_failed)
-            return
-        }
-        val sourceName = runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
-        when (kind) {
-            WorldDocumentKind.PLANET -> when (
-                val result = WorldInfrastructureStore.importPlanet(this, bytes, sourceName)
-            ) {
-                is WorldImportResult.Failure -> showWorldImportFailure(result.reason)
-                is WorldImportResult.Success -> {
-                    infrastructure.value = WorldInfrastructureStore.snapshot(this)
-                    showInfrastructureMessage(R.string.infrastructure_planet_imported)
-                    restartInfrastructureSessionIfActive()
-                }
-            }
-            WorldDocumentKind.MOON -> {
-                val info = WorldInfrastructureStore.inspect(bytes)
-                if (info == null || info.type != WorldType.MOON) {
-                    showInfrastructureMessage(R.string.infrastructure_world_invalid)
-                    return
-                }
-                if (TunnelState.state.value.tunnelActive) {
-                    runCatching {
-                        startService(
-                            Intent(this, ZeroTierVpnService::class.java)
-                                .setAction(ZeroTierVpnService.ACTION_IMPORT_MOON)
-                                .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, info.worldId)
-                                .putExtra(ZeroTierVpnService.EXTRA_WORLD_BYTES, bytes)
-                                .putExtra(ZeroTierVpnService.EXTRA_WORLD_SOURCE, sourceName),
-                        )
-                        showInfrastructureMessage(R.string.infrastructure_moon_import_submitted)
-                    }.onFailure {
-                        showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
-                    }
-                } else {
-                    when (val result = WorldInfrastructureStore.importMoonOffline(this, bytes, sourceName)) {
-                        is WorldImportResult.Failure -> showWorldImportFailure(result.reason)
-                        is WorldImportResult.Success -> {
-                            TunnelState.update {
-                                it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this))
-                            }
-                            showInfrastructureMessage(R.string.infrastructure_moon_imported_offline)
-                        }
-                    }
-                }
-            }
+    private fun handleTransfer(event: TransferEvent) {
+        when (event) {
+            is TransferEvent.Configuration -> setConfigurationMessage(event.message, event.error)
+            is TransferEvent.World -> showInfrastructureMessage(event.message)
         }
     }
 
-    private fun showWorldImportFailure(reason: WorldImportFailure) {
-        val message = when (reason) {
-            WorldImportFailure.TOO_LARGE -> R.string.infrastructure_world_too_large
-            WorldImportFailure.INVALID_WORLD -> R.string.infrastructure_world_invalid
-            WorldImportFailure.WRONG_TYPE -> R.string.infrastructure_world_wrong_type
-            WorldImportFailure.INVALID_UPDATE_SIGNATURE -> R.string.infrastructure_world_update_rejected
-            WorldImportFailure.STORAGE_ERROR -> R.string.infrastructure_storage_failed
-        }
-        showInfrastructureMessage(message)
-    }
-
-    private fun showInfrastructureMessage(messageRes: Int, vararg arguments: Any) {
-        TunnelState.update { it.copy(infrastructureMessage = getString(messageRes, *arguments)) }
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
-    }
-
-    private fun restartInfrastructureSessionIfActive() {
-        if (!TunnelState.state.value.tunnelActive) return
-        runCatching {
-            startService(
-                Intent(this, ZeroTierVpnService::class.java)
-                    .setAction(ZeroTierVpnService.ACTION_RESTART_INFRASTRUCTURE),
-            )
-        }.onFailure {
-            showInfrastructureMessage(R.string.infrastructure_restart_failed)
-        }
-    }
-
-    private fun useOfficialPlanet() {
-        if (!WorldInfrastructureStore.useOfficialPlanet(this)) {
-            showInfrastructureMessage(R.string.infrastructure_storage_failed)
-            return
-        }
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
-        showInfrastructureMessage(R.string.infrastructure_planet_official_selected)
-        restartInfrastructureSessionIfActive()
-    }
-
-    private fun useCustomPlanet() {
-        if (!WorldInfrastructureStore.useCustomPlanet(this)) {
-            showInfrastructureMessage(R.string.infrastructure_planet_custom_unavailable)
-            return
-        }
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
-        showInfrastructureMessage(R.string.infrastructure_planet_custom_selected)
-        restartInfrastructureSessionIfActive()
-    }
-
-    private fun deleteCustomPlanet() {
-        val customPlanetWasSelected = WorldInfrastructureStore.customPlanetSelected(this)
-        if (!WorldInfrastructureStore.deleteCustomPlanet(this)) {
-            showInfrastructureMessage(R.string.infrastructure_planet_delete_failed)
-            if (customPlanetWasSelected && !WorldInfrastructureStore.customPlanetSelected(this)) {
-                restartInfrastructureSessionIfActive()
-            }
-            return
-        }
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
-        showInfrastructureMessage(R.string.infrastructure_planet_deleted)
-        restartInfrastructureSessionIfActive()
-    }
-
-    private fun exportPlanet() {
-        val bytes = WorldInfrastructureStore.readPlanetBytes(this)
-        if (bytes == null) {
-            showInfrastructureMessage(R.string.infrastructure_export_unavailable)
-            return
-        }
-        val id = WorldInfrastructureStore.inspect(bytes)?.worldId ?: "planet"
-        launchWorldExport(bytes, "planet-$id.world")
-    }
-
-    private fun exportMoon(worldId: String) {
-        val normalized = normalizeWorldId(worldId) ?: return
-        val bytes = WorldInfrastructureStore.readMoonBytes(this, normalized)
-        if (bytes == null) {
-            showInfrastructureMessage(R.string.infrastructure_export_unavailable)
-            return
-        }
-        launchWorldExport(bytes, "moon-$normalized.moon")
-    }
-
-    private fun launchWorldExport(bytes: ByteArray, filename: String) {
-        pendingExportBytes = bytes
-        worldDocumentWriter.launch(filename)
-    }
-
-    private fun writeWorldDocument(uri: Uri) {
-        val bytes = pendingExportBytes ?: return
-        pendingExportBytes = null
-        val written = runCatching {
-            contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
-                ?: throw IOException("The selected document could not be opened")
-        }.isSuccess
-        showInfrastructureMessage(
-            if (written) R.string.infrastructure_export_complete
-            else R.string.infrastructure_export_failed,
-        )
+    private fun showInfrastructureMessage(messageRes: Int) {
+        TunnelState.update { it.copy(infrastructureMessage = getString(messageRes)) }
     }
 
     private fun persistAutomationSnapshot(
@@ -1250,7 +1000,7 @@ class MainActivity : ComponentActivity() {
         }
         automationSnapshot.value = ConnectionAutomationStore.read(this)
         ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
-        updateWifiPermissionState()
+        wifiPermissions.updateWifiPermissionState()
     }
 
     private fun setMobileDataAutoConnect(enabled: Boolean) {
@@ -1270,7 +1020,7 @@ class MainActivity : ComponentActivity() {
         // app for the system settings page, so the trusted-Wi-Fi page offers it as
         // an explicit action instead of interrupting every toggle.
         if (enabled && !WifiIdentityReader.hasPermission(this)) {
-            requestWifiPermission()
+            wifiPermissions.requestWifiPermission()
         }
     }
 
@@ -1308,230 +1058,23 @@ class MainActivity : ComponentActivity() {
         DiagnosticLog.append("Automation resumed by the user")
     }
 
-    private fun requestWifiPermission() {
-        val permissions = WifiIdentityReader.permissions()
-        val missing = permissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            if (!WifiIdentityReader.locationEnabled(this)) {
-                // SSID/BSSID stay redacted until system location is switched on.
-                openLocationSettings()
-            } else {
-                ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
-            }
-            updateWifiPermissionState()
-            requestBackgroundLocationIfNeeded()
-            return
-        }
-        runCatching { wifiIdentityPermission.launch(missing.toTypedArray()) }.onFailure {
-            DiagnosticLog.append("Could not request the Wi-Fi identity permission: ${it.message}")
-            updateWifiPermissionState()
-        }
-    }
-
-    /**
-     * Asks for "Allow all the time" once trusted Wi-Fi is on and fine location is
-     * already granted. Without it the connected identity is redacted as soon as the
-     * app leaves the foreground, and Android 14+ refuses to create the
-     * `location`-type automation service from the background.
-     */
-    private fun requestBackgroundLocationIfNeeded() {
-        val enabled = automationSnapshot.value.settings.trustedWifiEnabled
-        if (!enabled ||
-            !WifiIdentityReader.hasPermission(this) ||
-            WifiIdentityReader.hasBackgroundLocationPermission(this)
-        ) {
-            updateWifiPermissionState()
-            return
-        }
-        runCatching {
-            backgroundLocationPermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-        }.onFailure {
-            DiagnosticLog.append("Could not request background location access: ${it.message}")
-            updateWifiPermissionState()
-        }
-    }
-
-    /** The trusted-Wi-Fi page's "allow in the background" action. */
-    private fun requestBackgroundLocation() {
-        requestBackgroundLocationIfNeeded()
-    }
-
-    private fun openLocationSettings() {
-        val launched = runCatching {
-            startActivity(
-                Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }.isSuccess
-        if (!launched) {
-            DiagnosticLog.append("Could not open the system location settings")
-        }
-    }
-
-    private fun refreshWifiIdentity() {
-        ConnectionAutomationRuntime.ensureStarted(this).refreshNetworkIdentity()
-        updateWifiPermissionState()
-    }
-
-    private fun updateWifiPermissionState() {
-        val enabled = automationSnapshot.value.settings.trustedWifiEnabled
-        val hasPermission = WifiIdentityReader.hasPermission(this)
-        wifiPermissionDenied.value = enabled && !hasPermission
-        wifiLocationOff.value = enabled && hasPermission && !WifiIdentityReader.locationEnabled(this)
-        wifiBackgroundLocationMissing.value = enabled &&
-            hasPermission &&
-            !WifiIdentityReader.hasBackgroundLocationPermission(this)
-    }
-
-    private fun currentClientConfiguration(
-        includeTrustedWifi: Boolean = true,
-    ): ClientConfigurationDocument {
-        val automation = ConnectionAutomationStore.read(this)
-        return ClientConfigurationDocument(
-            networks = NetworkProfileStore.read(this),
-            trafficRouting = TrafficRoutingStore.read(this),
-            appearance = appearance.value,
-            moonSeeds = MoonStore.read(this),
-            importedMoonIds = MoonStore.readImportedWorldIds(this),
-            importedMoonSources = MoonStore.readImportedSources(this),
-            trustedWifi = if (includeTrustedWifi) {
-                TrustedWifiConfiguration(
-                    trustedWifiEnabled = automation.settings.trustedWifiEnabled,
-                    profiles = automation.trustedProfiles,
-                )
-            } else {
-                TrustedWifiConfiguration(trustedWifiEnabled = false, profiles = emptyList())
-            },
-        )
-    }
-
     private fun setConfigurationMessage(messageRes: Int?, isError: Boolean) {
         configurationImportError.value = messageRes?.let(::getString)
         configurationMessageIsError.value = isError && messageRes != null
     }
 
     private fun launchConfigurationImport() {
-        configurationIoSequence.incrementAndGet()
+        if (transfers.busy) return setConfigurationMessage(R.string.document_transfer_busy, true)
         setConfigurationMessage(null, isError = false)
         configurationImportPreview.value = null
-        configurationDocumentPicker.launch(arrayOf("application/json", "text/json", "*/*"))
-    }
-
-    private fun importConfigurationDocument(uri: Uri) {
-        val request = configurationIoSequence.incrementAndGet()
-        runCatching {
-            configurationIoExecutor.execute {
-                val session = runCatching {
-                    val raw = contentResolver.openInputStream(uri)?.use { input ->
-                        val output = ByteArrayOutputStream(4096)
-                        val buffer = ByteArray(4096)
-                        var total = 0
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > ClientConfigurationCodec.MAX_DOCUMENT_BYTES) {
-                                throw IOException("Configuration file exceeds the supported size")
-                            }
-                            output.write(buffer, 0, count)
-                        }
-                        output.toByteArray().toString(Charsets.UTF_8)
-                    } ?: throw IOException("The selected document could not be opened")
-                    val document = ClientConfigurationCodec.decode(raw)
-                        ?: throw IOException("The selected configuration is invalid")
-                    previewConfigurationImport(
-                        currentNetworks = NetworkProfileStore.read(this@MainActivity),
-                        currentTraffic = TrafficRoutingStore.read(this@MainActivity),
-                        imported = document,
-                        currentTrustedWifiIds = ConnectionAutomationStore.read(this@MainActivity)
-                            .trustedProfiles.mapTo(hashSetOf()) { it.id },
-                    )
-                }.getOrNull()
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
-                        if (session == null) {
-                            configurationImportPreview.value = null
-                            setConfigurationMessage(R.string.configuration_import_invalid, isError = true)
-                            DiagnosticLog.append("Rejected an invalid client configuration document")
-                        } else {
-                            setConfigurationMessage(null, isError = false)
-                            configurationImportPreview.value = session
-                        }
-                    }
-                }
-            }
-        }.onFailure {
-            if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
-                configurationImportPreview.value = null
-                setConfigurationMessage(R.string.configuration_import_invalid, isError = true)
-                DiagnosticLog.append("Rejected an invalid client configuration document")
-            }
-        }
+        runCatching { configurationDocumentPicker.launch(arrayOf("application/json", "text/json", "*/*")) }
+            .onFailure { setConfigurationMessage(R.string.configuration_picker_failed, true) }
     }
 
     private fun launchConfigurationExport(includeTrustedWifi: Boolean) {
+        if (transfers.busy) return setConfigurationMessage(R.string.document_transfer_busy, true)
         setConfigurationMessage(null, isError = false)
-        val request = configurationIoSequence.incrementAndGet()
-        runCatching {
-            configurationIoExecutor.execute {
-                val bytes = runCatching {
-                    ClientConfigurationCodec.encode(
-                        currentClientConfiguration(includeTrustedWifi = includeTrustedWifi),
-                    ).toByteArray(Charsets.UTF_8)
-                }.getOrNull()
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
-                        if (bytes == null) {
-                            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
-                            DiagnosticLog.append("Could not create the client configuration export")
-                        } else {
-                            pendingConfigurationExportBytes = bytes
-                            configurationDocumentWriter.launch("lunavane-config.json")
-                            if (includeTrustedWifi) {
-                                DiagnosticLog.append("Exported client configuration including trusted Wi-Fi identifiers")
-                            }
-                        }
-                    }
-                }
-            }
-        }.onFailure {
-            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
-            DiagnosticLog.append("Could not create the client configuration export: ${it.message}")
-        }
-    }
-
-    private fun writeConfigurationDocument(uri: Uri) {
-        val bytes = pendingConfigurationExportBytes ?: return
-        pendingConfigurationExportBytes = null
-        val request = configurationIoSequence.incrementAndGet()
-        runCatching {
-            configurationIoExecutor.execute {
-                val written = runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { output -> output.write(bytes) }
-                        ?: throw IOException("The selected document could not be opened")
-                }.isSuccess
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed && configurationIoSequence.get() == request) {
-                        setConfigurationMessage(
-                            if (written) {
-                                R.string.configuration_export_complete
-                            } else {
-                                R.string.configuration_export_failed
-                            },
-                            isError = !written,
-                        )
-                        if (written) {
-                            DiagnosticLog.append("Exported client configuration without identity or World binaries")
-                        }
-                    }
-                }
-            }
-        }.onFailure {
-            setConfigurationMessage(R.string.configuration_export_failed, isError = true)
-            DiagnosticLog.append("Could not write the client configuration export: ${it.message}")
-        }
+        transfers.exportConfiguration(appearance.value, includeTrustedWifi)
     }
 
     private fun dismissConfigurationPreview() {
@@ -1549,7 +1092,7 @@ class MainActivity : ComponentActivity() {
         importTrustedWifi: Boolean = false,
     ): Boolean {
         val session = configurationImportPreview.value ?: return false
-        val current = currentClientConfiguration()
+        val current = transfers.currentConfiguration(appearance.value)
         val updated = applyConfigurationImport(
             current = current,
             imported = session.document,
@@ -1620,11 +1163,11 @@ class MainActivity : ComponentActivity() {
         appearance.value = updated.appearance
         TunnelState.update {
             it.copy(
+                worldRevision = it.worldRevision + 1,
                 moonSeeds = MoonStore.read(this),
                 importedMoonIds = MoonStore.readImportedWorldIds(this),
             )
         }
-        infrastructure.value = WorldInfrastructureStore.snapshot(this)
         automationSnapshot.value = ConnectionAutomationStore.read(this)
         ConnectionAutomationRuntime.ensureStarted(this).reloadPreferences()
         configurationImportPreview.value = null
@@ -1632,31 +1175,6 @@ class MainActivity : ComponentActivity() {
         DiagnosticLog.append("Imported client configuration using ${mode.name.lowercase()} mode")
         if (TunnelState.state.value.tunnelActive) sendFireAndForgetSync()
         return true
-    }
-
-    private fun deleteMoonFileLocally(worldId: String) {
-        val normalized = normalizeWorldId(worldId) ?: return
-        if (TunnelState.state.value.tunnelActive) {
-            runCatching {
-                startService(
-                    Intent(this, ZeroTierVpnService::class.java)
-                        .setAction(ZeroTierVpnService.ACTION_REMOVE_MOON_FILE)
-                        .putExtra(ZeroTierVpnService.EXTRA_MOON_WORLD_ID, normalized),
-                )
-            }.onFailure {
-                showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
-            }
-            return
-        }
-        if (WorldInfrastructureStore.removeMoonFileOffline(this, normalized)) {
-            TunnelState.update {
-                it.copy(importedMoonIds = MoonStore.readImportedWorldIds(this))
-            }
-            infrastructure.value = WorldInfrastructureStore.snapshot(this)
-            showInfrastructureMessage(R.string.infrastructure_moon_local_file_removed, normalized)
-        } else {
-            showInfrastructureMessage(R.string.infrastructure_moon_import_failed)
-        }
     }
 
     private fun deorbitManagedMoon(worldId: String) {

@@ -365,7 +365,10 @@ class ZeroTierVpnService : VpnService() {
                     }
                     customPlanet = false
                     TunnelState.update {
-                        it.copy(infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback))
+                        it.copy(
+                            worldRevision = it.worldRevision + 1,
+                            infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback),
+                        )
                     }
                 }
                 var handle = NativeCore.create(callbacks, stateDirectory, customPlanet)
@@ -375,7 +378,10 @@ class ZeroTierVpnService : VpnService() {
                     }
                     customPlanet = false
                     TunnelState.update {
-                        it.copy(infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback))
+                        it.copy(
+                            worldRevision = it.worldRevision + 1,
+                            infrastructureMessage = getString(R.string.infrastructure_planet_load_failed_fallback),
+                        )
                     }
                     handle = NativeCore.create(callbacks, stateDirectory, false)
                 }
@@ -555,6 +561,7 @@ class ZeroTierVpnService : VpnService() {
                 if (result == 0 && MoonStore.addImportedWorld(this, id, sourceName)) {
                     TunnelState.update {
                         it.copy(
+                            worldRevision = it.worldRevision + 1,
                             importedMoonIds = MoonStore.readImportedWorldIds(this),
                             infrastructureMessage = getString(R.string.infrastructure_moon_imported, id),
                         )
@@ -582,6 +589,7 @@ class ZeroTierVpnService : VpnService() {
         when (val result = WorldInfrastructureStore.importMoonOffline(this, data, sourceName)) {
             is nova.lunavane.WorldImportResult.Success -> TunnelState.update {
                 it.copy(
+                    worldRevision = it.worldRevision + 1,
                     importedMoonIds = MoonStore.readImportedWorldIds(this),
                     infrastructureMessage = getString(R.string.infrastructure_moon_imported_offline),
                 )
@@ -612,6 +620,7 @@ class ZeroTierVpnService : VpnService() {
             }
             TunnelState.update {
                 it.copy(
+                    worldRevision = it.worldRevision + 1,
                     importedMoonIds = MoonStore.readImportedWorldIds(this),
                     infrastructureMessage = if (removed) {
                         getString(R.string.infrastructure_moon_local_file_removed, id)
@@ -626,6 +635,7 @@ class ZeroTierVpnService : VpnService() {
             val removed = WorldInfrastructureStore.removeMoonFileOffline(this, id)
             TunnelState.update {
                 it.copy(
+                    worldRevision = it.worldRevision + 1,
                     importedMoonIds = MoonStore.readImportedWorldIds(this),
                     infrastructureMessage = if (removed) {
                         getString(R.string.infrastructure_moon_local_file_removed, id)

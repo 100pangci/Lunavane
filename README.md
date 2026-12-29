@@ -299,7 +299,7 @@ adb logcat -s ZeroTierNova
 - 连接自动化尚未执行设备验收。可信 Wi-Fi 匹配依赖 Android 提供的 SSID/BSSID；无权限、系统位置关闭、未授予“始终允许”且应用不可见，或厂商限制下会返回未知身份，此时规则不会匹配，也不会自动断开。
 - 应用被强制停止或进程被系统终止后，ConnectivityManager 回调停止送达，直到用户重新打开应用或系统重新启动前台服务。应用不绕过强制停止，也不要求禁用电池优化。
 - 移动数据自动连接依赖 Android 报告蜂窝为活动物理网络；部分厂商系统在 Wi-Fi 与蜂窝并存时行为不同，需按设备验收清单确认。
-- CI 覆盖 JVM 单元测试、Android Lint 和构建，但不包含 Android 仪器测试或端到端自动化测试；每次正式发布仍需按发布手册做真机验收。
+- CI 运行 JVM 单元测试、Android Lint 并构建应用及设备测试 APK，但不执行设备测试。连接测试设备后可用 `./gradlew --no-daemon :app:connectedDebugAndroidTest` 验证文件传输与页面重建；每次正式发布仍需按发布手册做真机验收。
 - 已验证环境不代表 IPv6、所有 Android 厂商系统、所有网络或所有 ZeroTier 拓扑均已验证。
 - 多个网络共享一个 Core 和一个统一 TUN。单个物理底层网络异常会触发整个会话重建，期间所有网络短暂中断；网络之间不是故障隔离的独立隧道。
 - Android 应用过滤和路由排除由 `VpnService.Builder` 提供，实际行为受 Android 版本与厂商系统影响。`QUERY_ALL_PACKAGES` 受应用商店政策约束；分发渠道可能要求提交包可见性用途说明或调整审核申报，部署前应核对目标渠道的当前政策。

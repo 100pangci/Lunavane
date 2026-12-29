@@ -45,6 +45,8 @@
     <string name="configuration_apply">应用导入内容</string>
     <string name="configuration_apply_failed">无法保存导入内容；已尽力恢复原有设置。</string>
     <string name="configuration_import_invalid">所选文件不是受支持的有效 Lunavane 配置。</string>
+    <string name="configuration_picker_failed">无法打开系统文件选择器。</string>
+    <string name="document_transfer_busy">正在处理文件，请稍后重试。</string>
     <string name="configuration_export_failed">无法创建或写入配置导出文件。</string>
     <string name="configuration_export_complete">配置 JSON 已导出。</string>
     <string name="configuration_import_complete">配置已导入。</string>

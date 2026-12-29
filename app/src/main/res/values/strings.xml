@@ -45,6 +45,8 @@
     <string name="configuration_apply">Apply import</string>
     <string name="configuration_apply_failed">Import could not be saved. Existing settings were restored where possible.</string>
     <string name="configuration_import_invalid">The selected file is not a supported or valid Lunavane configuration.</string>
+    <string name="configuration_picker_failed">Could not open the file picker.</string>
+    <string name="document_transfer_busy">A file operation is in progress. Please try again shortly.</string>
     <string name="configuration_export_failed">Could not create or write the configuration export.</string>
     <string name="configuration_export_complete">Configuration JSON exported.</string>
     <string name="configuration_import_complete">Configuration imported.</string>
