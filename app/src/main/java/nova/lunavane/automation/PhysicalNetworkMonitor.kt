@@ -1,6 +1,10 @@
 package nova.lunavane.automation
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -8,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicBoolean
 import nova.lunavane.DiagnosticLog
 
@@ -39,6 +44,7 @@ internal class PhysicalNetworkMonitor(
     private var lastSnapshot: PhysicalNetworkSnapshot? = null
     // Location-sensitive identity is only requested while trusted Wi-Fi needs it.
     private var requiresWifiIdentity = identityRequired
+    private var locationReceiver: BroadcastReceiver? = null
     // Default network as reported by callbacks, never a synchronous
     // ConnectivityManager query that could be stale relative to the callback.
     private var defaultNetwork: Network? = null
@@ -77,6 +83,7 @@ internal class PhysicalNetworkMonitor(
         }
         registerActiveCallback()
         if (!isRunning) return
+        observeLocationMode(requiresWifiIdentity)
         // Android's default network is not always the physical carrier: while this
         // app's own VPN is the default (it is in a VPN application allowlist), the
         // default is the VPN interface. This callback only exists to refresh the
@@ -132,7 +139,36 @@ internal class PhysicalNetworkMonitor(
     fun setIdentityRequired(required: Boolean) {
         if (requiresWifiIdentity == required) return
         requiresWifiIdentity = required
-        if (isRunning) reRegisterActiveCallback()
+        if (isRunning) {
+            observeLocationMode(required)
+            reRegisterActiveCallback()
+        }
+    }
+
+    // Changing location from Quick Settings need not resume an Activity or change
+    // the underlying network. The existing callback may still carry a masked SSID.
+    private fun observeLocationMode(enabled: Boolean) {
+        if (!enabled) {
+            val receiver = locationReceiver ?: return
+            locationReceiver = null
+            appContext.unregisterReceiver(receiver)
+            return
+        }
+        if (locationReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == LocationManager.MODE_CHANGED_ACTION && requiresWifiIdentity) {
+                    refreshIdentity()
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext, receiver, IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            locationReceiver = receiver
+        }.onFailure { onCallbackError("Could not observe location mode changes: ${it.message}") }
     }
 
     /** Re-reads the active network, e.g. after an underlay binding change. */
@@ -241,6 +277,7 @@ internal class PhysicalNetworkMonitor(
 
     fun stop() {
         if (!started.compareAndSet(true, false)) return
+        observeLocationMode(false)
         val active = callback
         callback = null
         val default = defaultCallback
@@ -327,7 +364,7 @@ internal class PhysicalNetworkMonitor(
             is WifiIdentityRead.Blocked, WifiIdentityRead.Unavailable -> WifiIdentity.UNKNOWN
             null -> null
         }
-        val identityKnown = wifiRead !is WifiIdentityRead.Blocked
+        val identityKnown = wifiRead == null || wifiRead is WifiIdentityRead.Known
         val snapshot = PhysicalNetworkSnapshot(
             available = available,
             active = activeTransport,

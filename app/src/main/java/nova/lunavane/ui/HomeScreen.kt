@@ -70,6 +70,7 @@ internal fun HomeScreen(
     onOpenNetworks: () -> Unit,
     onOpenAddNetwork: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenTrustedWifi: () -> Unit,
 ) {
     val status = deriveConnectionStatus(state)
     val multiNetwork = state.usesMultiNetworkRuntime()
@@ -108,6 +109,8 @@ internal fun HomeScreen(
             stringResource(R.string.automation_phase_user_paused)
         automationState.phase == AutomationPhase.WAITING_FOR_NETWORK ->
             stringResource(R.string.automation_phase_waiting_network)
+        automationState.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY ->
+            stringResource(R.string.automation_phase_waiting_wifi)
         automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION ->
             stringResource(R.string.automation_phase_waiting_permission)
         else -> null
@@ -133,6 +136,8 @@ internal fun HomeScreen(
             )
         automationState.phase == AutomationPhase.WAITING_FOR_NETWORK ->
             stringResource(R.string.home_automation_waiting_network_body)
+        automationState.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY ->
+            stringResource(R.string.home_automation_waiting_wifi_body)
         automationState.phase == AutomationPhase.WAITING_FOR_PERMISSION ->
             stringResource(R.string.home_automation_waiting_permission_body)
         else -> null
@@ -239,6 +244,10 @@ internal fun HomeScreen(
                                 TextButton(onClick = onCancelConnect) { Text(stringResource(R.string.action_cancel_connect)) }
                             } else if (!state.tunnelActive && automationState.phase == AutomationPhase.PAUSED_BY_USER) {
                                 TextButton(onClick = onResumeAutomation) { Text(stringResource(R.string.automation_resume)) }
+                            } else if (!state.tunnelActive && automationState.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY) {
+                                TextButton(onClick = onOpenTrustedWifi) {
+                                    Text(stringResource(R.string.automation_trusted_wifi_manage))
+                                }
                             } else if (!state.tunnelActive && automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
                                 TextButton(onClick = onOpenDiagnostics) { Text(stringResource(R.string.action_open_diagnostics)) }
                             }

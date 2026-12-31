@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -25,12 +29,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -45,7 +52,7 @@ import nova.lunavane.automation.AutomationState
 import nova.lunavane.automation.TrustedWifiMatchMode
 import nova.lunavane.automation.TrustedWifiProfile
 import nova.lunavane.automation.generateTrustedProfileId
-import nova.lunavane.automation.normalizeBssid
+import nova.lunavane.automation.normalizeObservedBssid
 import nova.lunavane.automation.normalizeObservedSsid
 import nova.lunavane.ui.components.ClickableRow
 import nova.lunavane.ui.components.DataRow
@@ -178,16 +185,16 @@ internal fun TrustedWifiSettingsScreen(
                     onToggle = { showNotes = !showNotes },
                 )
                 if (showNotes) {
-                Text(
-                    text = stringResource(R.string.automation_default_route_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.automation_foreground_location_detail),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    Text(
+                        text = stringResource(R.string.automation_default_route_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.automation_foreground_location_detail),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -222,7 +229,13 @@ internal fun TrustedWifiSettingsScreen(
                             }
                             else -> {
                                 Text(
-                                    text = stringResource(R.string.automation_current_wifi_unknown),
+                                    text = stringResource(
+                                        when {
+                                            !trustedWifiEnabled -> R.string.automation_wifi_disabled_hint
+                                            active -> R.string.automation_current_wifi_unreadable
+                                            else -> R.string.automation_current_wifi_unknown
+                                        },
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -247,6 +260,8 @@ internal fun TrustedWifiSettingsScreen(
                                     R.string.automation_current_match_trusted,
                                     match.profileName,
                                 )
+                                automationState.wifiMatchPending ->
+                                    stringResource(R.string.automation_current_match_unknown)
                                 else -> stringResource(R.string.automation_current_match_none)
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -265,13 +280,6 @@ internal fun TrustedWifiSettingsScreen(
                             Text(stringResource(R.string.automation_add_current_wifi))
                         }
                     }
-                }
-                if (active && identity?.hasSsid == true && match == null && wifiPermissionDenied) {
-                    Text(
-                        text = stringResource(R.string.automation_current_match_unknown),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 if (wifiBackgroundLocationMissing && !wifiPermissionDenied && !wifiLocationOff) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -292,7 +300,10 @@ internal fun TrustedWifiSettingsScreen(
                     )
                 } else if (automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
                     Text(
-                        text = stringResource(R.string.automation_current_suspended),
+                        text = stringResource(
+                            if (automationState.recoveryPending) R.string.automation_current_suspended
+                            else R.string.home_automation_suspended_manual_body,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -358,7 +369,10 @@ internal fun TrustedWifiSettingsScreen(
             onDismissRequest = { pendingDelete = "" },
             title = { Text(stringResource(R.string.automation_delete_profile_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     profile?.let {
                         Text(it.name, style = MaterialTheme.typography.bodyLarge)
                         Text(
@@ -466,10 +480,14 @@ private fun TrustedProfileEditor(
     onDismiss: () -> Unit,
     onSave: (TrustedWifiProfile) -> Unit,
 ) {
-    var error by remember { mutableStateOf<String?>(null) }
-    val ssidError = stringResource(R.string.automation_ssid_required)
-    val bssidError = stringResource(R.string.automation_bssid_invalid)
-    val bssidRequired = stringResource(R.string.automation_bssid_required)
+    var saveAttempts by rememberSaveable { mutableIntStateOf(0) }
+    val ssid = normalizeObservedSsid(state.ssid)
+    val exact = state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID
+    val inputs = if (exact) state.bssidInputs else emptyList()
+    val bssids = inputs.map(::normalizeObservedBssid)
+    val invalidIndex = inputs.indices.firstOrNull { inputs[it].isNotBlank() && bssids[it] == null }
+    val missingBssid = exact && inputs.all { it.isBlank() }
+    val showSsidError = saveAttempts > 0 && ssid == null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -483,12 +501,16 @@ private fun TrustedProfileEditor(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             ) {
                 OutlinedTextField(
                     value = state.ssid,
-                    onValueChange = { onChange(state.copy(ssid = it, creating = false)) },
+                    onValueChange = { onChange(state.copy(ssid = it)) },
                     label = { Text(stringResource(R.string.automation_add_dialog_ssid)) },
+                    isError = showSsidError,
+                    supportingText = if (showSsidError) {
+                        { WifiFieldError(stringResource(R.string.automation_ssid_required), saveAttempts) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -525,8 +547,14 @@ private fun TrustedProfileEditor(
                         )
                     },
                 )
-                if (state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID) {
-                    state.bssidInputs.forEachIndexed { index, value ->
+                if (exact) {
+                    inputs.forEachIndexed { index, value ->
+                        val error = when {
+                            saveAttempts == 0 || showSsidError -> null
+                            missingBssid && index == 0 -> R.string.automation_bssid_required
+                            index == invalidIndex -> R.string.automation_bssid_invalid
+                            else -> null
+                        }
                         OutlinedTextField(
                             value = value,
                             onValueChange = { updated ->
@@ -539,6 +567,10 @@ private fun TrustedProfileEditor(
                                 )
                             },
                             label = { Text(stringResource(R.string.automation_add_dialog_bssid)) },
+                            isError = error != null,
+                            supportingText = if (error != null) {
+                                { WifiFieldError(stringResource(error), saveAttempts) }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                             modifier = Modifier.fillMaxWidth(),
@@ -552,23 +584,13 @@ private fun TrustedProfileEditor(
                         Text(stringResource(R.string.automation_bssid_add))
                     }
                 }
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error)
-                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val ssid = normalizeObservedSsid(state.ssid)
-                val bssids = state.bssidInputs.filter { it.isNotBlank() }.map { normalizeBssid(it) }
-                error = when {
-                    ssid == null -> ssidError
-                    bssids.any { it == null } -> bssidError
-                    state.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID && bssids.isEmpty() ->
-                        bssidRequired
-                    else -> null
-                }
-                if (error == null && ssid != null) {
+                if (ssid == null || missingBssid || invalidIndex != null) {
+                    saveAttempts++
+                } else {
                     onSave(
                         TrustedWifiProfile(
                             id = state.profileId,
@@ -588,6 +610,17 @@ private fun TrustedProfileEditor(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         },
     )
+}
+
+@Composable
+private fun WifiFieldError(message: String, attempt: Int) {
+    val requester = remember { BringIntoViewRequester() }
+    Text(message, modifier = Modifier.bringIntoViewRequester(requester))
+    LaunchedEffect(attempt) {
+        // Wait for the new supporting text to be measured before scrolling to it.
+        withFrameNanos { }
+        requester.bringIntoView()
+    }
 }
 
 @Composable

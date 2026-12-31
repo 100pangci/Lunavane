@@ -25,7 +25,7 @@
 输入是 `AutomationEvent`，输出是 `AutomationDecision`。控制器把网络回调、VPN 运行时变化、权限变化、设置修改、手动命令、稳定性计时、开机意图和命令失败全部投递到主线程，再交给单一 `ConnectionAutomationPolicy`。
 
 ```
-                    ┌──────────────── BoardConnectRequested
+                    ┌──────────────── BootConnectRequested
                     ▼
   IDLE ◄──────► WAITING_FOR_NETWORK ◄──────► CONNECTING ──► CONNECTED
    ▲                    ▲                       ▲              │
@@ -64,13 +64,15 @@
 状态机（对应规格 A–F）：
 
 - **A** 位于可信网络、VPN 运行：稳定性窗口结束后发出 `DISCONNECT`，记录 `recoveryIntent = true`，完整停止 Core/TUN/UDP 而保留服务配置。
-- **B** 可信网络变为不可用（权限被撤销、位置关闭、BSSID 被掩码、厂商限制）：保持挂起与恢复意图，不反复启停 Core。
+- **B** 系统隐藏 Wi-Fi 身份时，保留原来的开机或恢复请求，进入 `WAITING_FOR_WIFI_IDENTITY`。清除待执行的启动计时，避免之前的计时器误启动 Core。已经运行的 VPN 保持连接，手动连接和手动断开仍然有效。
 - **C** 离开可信网络：恢复意图驱动重连，但只有 VPN 服务确认会话已真正运行（`VpnRuntimeChanged(true)`）才消费该意图；启动失败、超时或被系统拒绝时保留意图，按有限退避重试，受冷却与稳定性窗口约束，不形成“连接后立即断开”的循环。
 - **D** 可信网络 A → 可信网络 B：保持停止并保留恢复意图。
 - **E** 同一 SSID 多 BSSID 漫游：窗口不重启，不抖动。
 - **F** 在未连接时启用可信 Wi-Fi：不伪造恢复意图，不会凭空连接（除非已有开机/移动数据/显式意图）。
 
 未知身份（无权限、位置关闭、`<unknown ssid>`、`00:00:00:00:00:00`/`02:00:00:00:00:00` 掩码 BSSID、未初始化）一律视为 `UNKNOWN`，永不匹配；未知/空白身份不会导致自动断开。
+
+仅在活动网络为 Wi-Fi 且有可能匹配的启用规则时等待。读不到 SSID 时无法排除任何启用规则。已知 SSID 时，只有同名的精确匹配规则需要等待可用的 BSSID，已命中的仅 SSID 规则正常生效。不同名的网络、已禁用或已删除的规则，以及蜂窝传输不会被这个条件阻塞。没有开机或恢复请求时，不会因身份重新可读而凭空发起连接。
 
 在可信网络上手动连接会产生绑定该规则的临时覆盖：会话保持，直到用户断开或物理网络变化；同一可信网络的 AP 漫游不结束覆盖。
 
@@ -94,6 +96,8 @@ SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文�
 2. **`location` 前台服务类型**：`WifiInfo` 的 app-op 校验在 Android 11+ 按 `PROCESS_CAPABILITY_FOREGROUND_LOCATION` 判定，该能力只由可见 Activity 或获准的 `location` 前台服务授予。自动化服务在可信 Wi-Fi 开启、前台定位已授予时，于 `specialUse` 之外声明 `location`（`AutomationForegroundServiceType`）；功能关闭或权限缺失时退回 `specialUse`。Android 14+ 在后台创建 `location` 服务要求“始终允许”，因此未获授权且应用不可见时只声明基础类型；`startForeground()` 被拒绝时同样回退基础类型，监听器不会因类型失败而停止。
 
 类型变更（开启/关闭可信 Wi-Fi、权限变化、应用可见性变化）通过重新调用 `startForeground()` 生效。厂商 ROM 若在锁屏后仍隐藏身份，结果为未知、永不匹配，不会误断。
+
+可信 Wi-Fi 监听期间，`PhysicalNetworkMonitor` 动态监听 `LocationManager.MODE_CHANGED_ACTION`。系统定位开关变化时重新订阅网络回调，应用留在后台也能重新核对规则。关闭可信 Wi-Fi 或停止监听时注销接收器。
 
 ### 物理底网来源
 
@@ -134,7 +138,7 @@ SSID/BSSID 在**所有**支持的版本上都是位置敏感字段：平台文�
 
 - 统一使用既有 `BootStartupStore`/`BootStartupPolicy`/`BootCompletedReceiver`：没有第二套开机状态机。`SUPPORTS_ALWAYS_ON` 保持 `false`，不要求 Lockdown。
 - 接收器在声明处理后把开机意图交给控制器。由控制器决定立即连接、在可信网络上保持停止并记录恢复意图、或在无网络时等待；接收器不再保留另一条直接 `ACTION_CONNECT` 路径，避免绕过手动暂停、可信挂起和有限退避。开机意图本身也会让监听器保持注册，因此自动化功能全关但开机自动连接开启时仍由同一策略完成启动。
-- 开机 + 可信 Wi-Fi 冲突：先检查物理/可信状态，不在可信网络上启动 Core，离开后自动连接。
+- 同时开启开机自动连接和可信 Wi-Fi 时，先核对当前 Wi-Fi。匹配时保持停止，离开后自动连接。身份不足时通知明确提示 VPN 尚未连接，可打开应用重新识别。关闭可信 Wi-Fi 或删除最后一条适用规则后，未取消的开机请求继续生效。
 
 ## 9. 诊断
 

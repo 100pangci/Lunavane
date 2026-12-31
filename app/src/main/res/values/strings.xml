@@ -661,6 +661,7 @@
     <string name="automation_current_wifi_title">Current Wi-Fi</string>
     <string name="automation_current_wifi_connected">Connected to %1$s</string>
     <string name="automation_current_wifi_unknown">Not connected to Wi-Fi</string>
+    <string name="automation_wifi_disabled_hint">Turn on trusted Wi-Fi to see the current network.</string>
     <string name="automation_current_wifi_unreadable">Wi-Fi name or access point is not available</string>
     <string name="automation_current_match_trusted">This network matches %1$s</string>
     <string name="automation_current_match_none">This network does not match a trusted rule</string>
@@ -672,7 +673,7 @@
     <string name="automation_add_dialog_title">Add trusted Wi-Fi network</string>
     <string name="automation_add_dialog_ssid">SSID</string>
     <string name="automation_add_dialog_name">Display name (optional)</string>
-    <string name="automation_add_dialog_bssid">BSSID (optional)</string>
+    <string name="automation_add_dialog_bssid">BSSID</string>
     <string name="automation_add_dialog_match_mode">Match mode</string>
     <string name="automation_match_mode_ssid">SSID only</string>
     <string name="automation_match_mode_ssid_summary">Matches every access point of this SSID, including Mesh and multi-band roaming.</string>
@@ -681,7 +682,7 @@
     <string name="automation_edit_dialog_title">Edit trusted Wi-Fi network</string>
     <string name="automation_bssid_list">BSSID list</string>
     <string name="automation_bssid_add">Add another BSSID</string>
-    <string name="automation_bssid_invalid">Enter a BSSID as six hexadecimal byte pairs, for example aa:bb:cc:dd:ee:ff.</string>
+    <string name="automation_bssid_invalid">Enter a valid access point address such as aa:bb:cc:dd:ee:ff. Masked addresses cannot be used.</string>
     <string name="automation_bssid_required">SSID and BSSID mode needs at least one BSSID.</string>
     <string name="automation_ssid_required">Enter an SSID.</string>
     <string name="automation_profiles_title">Saved trusted networks</string>
@@ -697,7 +698,7 @@
     <string name="automation_permission_grant">Grant permission</string>
     <string name="automation_permission_denied">Permission was not granted. Trusted Wi-Fi matching is unavailable until it is.</string>
     <string name="automation_permission_background">Android only shares the connected Wi-Fi name with an app that is visible or running a location foreground service. Allow location "all the time" so trusted matching keeps working after the app goes to the background; without it, the network is treated as unknown there and never as trusted.</string>
-    <string name="automation_permission_background_missing">Background location is not allowed, so trusted Wi-Fi matching only works while the app is visible. Allow location "all the time" to keep it working in the background.</string>
+    <string name="automation_permission_background_missing">Android may hide Wi-Fi details at boot or in the background. Automatic VPN connections wait until trusted rules can be checked. Allow location all the time for background matching.</string>
     <string name="automation_permission_background_grant">Allow in the background</string>
     <string name="automation_foreground_location_detail">While trusted Wi-Fi is on, the background listener also runs as a location foreground service so Android keeps sharing the connected Wi-Fi name. Lunavane never requests or records your position.</string>
     <string name="automation_permission_revoked">The Wi-Fi permission is no longer granted. Existing rules are kept, but nothing is treated as trusted.</string>
@@ -742,6 +743,9 @@
     <string name="automation_decision_override">Manual override active</string>
     <string name="automation_phase_idle">Idle</string>
     <string name="automation_phase_waiting_network">Waiting for network</string>
+    <string name="automation_phase_waiting_wifi">Waiting for Wi-Fi details</string>
+    <string name="automation_notification_waiting_wifi">VPN disconnected. Tap to identify Wi-Fi or check location services and background location access.</string>
+    <string name="home_automation_waiting_wifi_body">The VPN is off until trusted Wi-Fi rules can be checked. Check location services and Wi-Fi permissions, or connect manually.</string>
     <string name="automation_phase_waiting_permission">Waiting for VPN authorization</string>
     <string name="automation_phase_connecting">Connecting</string>
     <string name="automation_phase_connected">Connected</string>

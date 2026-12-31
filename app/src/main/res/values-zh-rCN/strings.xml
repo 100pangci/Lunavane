@@ -651,6 +651,7 @@
     <string name="automation_current_wifi_title">当前 Wi-Fi</string>
     <string name="automation_current_wifi_connected">已连接到 %1$s</string>
     <string name="automation_current_wifi_unknown">未连接 Wi-Fi</string>
+    <string name="automation_wifi_disabled_hint">启用可信 Wi-Fi 后可查看当前网络。</string>
     <string name="automation_current_wifi_unreadable">无法读取 Wi-Fi 名称或接入点</string>
     <string name="automation_current_match_trusted">当前网络匹配 %1$s</string>
     <string name="automation_current_match_none">当前网络未匹配可信规则</string>
@@ -662,7 +663,7 @@
     <string name="automation_add_dialog_title">添加可信 Wi-Fi 网络</string>
     <string name="automation_add_dialog_ssid">SSID</string>
     <string name="automation_add_dialog_name">显示名称（可选）</string>
-    <string name="automation_add_dialog_bssid">BSSID（可选）</string>
+    <string name="automation_add_dialog_bssid">BSSID</string>
     <string name="automation_add_dialog_match_mode">匹配模式</string>
     <string name="automation_match_mode_ssid">仅匹配 SSID</string>
     <string name="automation_match_mode_ssid_summary">匹配该 SSID 下的所有接入点，适合 Mesh 和多频段漫游。</string>
@@ -671,7 +672,7 @@
     <string name="automation_edit_dialog_title">编辑可信 Wi-Fi 网络</string>
     <string name="automation_bssid_list">BSSID 列表</string>
     <string name="automation_bssid_add">添加其他 BSSID</string>
-    <string name="automation_bssid_invalid">请输入 6 组十六进制字节的 BSSID，例如 aa:bb:cc:dd:ee:ff。</string>
+    <string name="automation_bssid_invalid">请输入有效的接入点地址，例如 aa:bb:cc:dd:ee:ff。不能使用系统隐藏地址时显示的占位值。</string>
     <string name="automation_bssid_required">SSID + BSSID 模式至少需要一个 BSSID。</string>
     <string name="automation_ssid_required">请输入 SSID。</string>
     <string name="automation_profiles_title">已保存的可信网络</string>
@@ -687,7 +688,7 @@
     <string name="automation_permission_grant">授予权限</string>
     <string name="automation_permission_denied">未授予权限。在授权之前，可信 Wi-Fi 匹配不可用。</string>
     <string name="automation_permission_background">Android 只会向可见的应用或运行定位前台服务的应用提供当前 Wi-Fi 名称。请将位置权限设为“始终允许”，这样应用进入后台后可信匹配仍然有效；否则后台一律视为未知网络，绝不会当作可信。</string>
-    <string name="automation_permission_background_missing">未允许后台定位，可信 Wi-Fi 匹配仅在应用可见时有效。设为“始终允许”后可在后台继续匹配。</string>
+    <string name="automation_permission_background_missing">开机或后台运行时，系统可能隐藏 Wi-Fi 信息。无法核对可信规则时，VPN 会暂缓自动连接。将位置权限设为“始终允许”可在后台识别网络。</string>
     <string name="automation_permission_background_grant">允许后台定位</string>
     <string name="automation_foreground_location_detail">开启可信 Wi-Fi 期间，后台监听服务同时以定位前台服务运行，Android 才会持续提供当前 Wi-Fi 名称。Lunavane 不会请求或记录你的位置。</string>
     <string name="automation_permission_revoked">Wi-Fi 权限已被撤销。已有规则会保留，但不会再被视为可信网络。</string>
@@ -732,6 +733,9 @@
     <string name="automation_decision_override">手动覆盖生效</string>
     <string name="automation_phase_idle">空闲</string>
     <string name="automation_phase_waiting_network">等待网络</string>
+    <string name="automation_phase_waiting_wifi">等待识别 Wi-Fi</string>
+    <string name="automation_notification_waiting_wifi">VPN 尚未连接。点按以识别 Wi-Fi，或检查系统定位和后台定位权限。</string>
+    <string name="home_automation_waiting_wifi_body">暂时无法核对可信网络，VPN 尚未连接。请检查定位开关和可信 Wi-Fi 权限，或手动连接。</string>
     <string name="automation_phase_waiting_permission">等待 VPN 授权</string>
     <string name="automation_phase_connecting">连接中</string>
     <string name="automation_phase_connected">已连接</string>

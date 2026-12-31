@@ -339,6 +339,119 @@ class ConnectionAutomationPolicyTest {
         )
         assertEquals(AutomationDecision.NONE, blocked.decision)
         assertTrue(blocked.state.recoveryPending)
+        assertNull(blocked.state.pendingStability)
+        assertEquals(AutomationPhase.WAITING_FOR_WIFI_IDENTITY, blocked.state.phase)
+        val stillBlocked = policy.apply(AutomationEvent.VpnAuthorizationChanged(true), 10_000L)
+        assertNull(stillBlocked.state.pendingStability)
+        assertTrue(stillBlocked.state.recoveryPending)
+        policy.apply(AutomationEvent.NetworkChanged(cellular()), 11_000L)
+        val recovered = settle(policy, 11_000L)
+        assertEquals(AutomationDecision.CONNECT, recovered.decision)
+        assertEquals(AutomationReason.RECOVERY_INTENT, recovered.state.reason)
+    }
+
+    @Test
+    fun bootWaitsForWifiIdentityThenRespectsTrustedMatch() {
+        val policy = authored(mobileData = true)
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        val hidden = wifi(ssid = null, bssid = null).copy(
+            identityKnown = false,
+            available = setOf(PhysicalTransport.WIFI, PhysicalTransport.CELLULAR),
+        )
+        val waiting = policy.apply(AutomationEvent.NetworkChanged(hidden), 500L)
+        assertEquals(AutomationPhase.WAITING_FOR_WIFI_IDENTITY, waiting.state.phase)
+        assertTrue(waiting.state.bootIntent)
+        assertNull(waiting.state.matched)
+        assertNull(waiting.state.pendingStability)
+        val visible = policy.apply(AutomationEvent.NetworkChanged(wifi()), 5_000L)
+        assertEquals(AutomationDecision.SUSPENDED_BY_TRUSTED_WIFI, visible.decision)
+        assertTrue(visible.state.recoveryPending)
+        policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = "Cafe")), 6_000L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 6_000L).decision)
+    }
+
+    @Test
+    fun redactionInvalidatesAnAlreadyArmedBootTimer() {
+        val policy = authored()
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        val cafe = wifi(ssid = "Cafe")
+        val pending = policy.apply(AutomationEvent.NetworkChanged(cafe), 100L)
+        val token = checkNotNull(pending.state.pendingStability).token
+        policy.apply(AutomationEvent.NetworkChanged(cafe.copy(identityKnown = false)), 250L)
+        val stale = policy.apply(AutomationEvent.StabilityElapsed(token), 950L)
+        assertEquals(AutomationReason.WIFI_IDENTITY_UNAVAILABLE, stale.state.reason)
+        assertNull(stale.state.pendingStability)
+        policy.apply(AutomationEvent.NetworkChanged(cafe), 1_000L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 1_000L).decision)
+    }
+
+    @Test
+    fun onlyAnApplicableExactRuleNeedsAnUnmaskedBssid() {
+        val exact = trustedHome.copy(
+            matchMode = TrustedWifiMatchMode.SSID_AND_BSSID,
+            bssids = setOf("aa:bb:cc:dd:ee:ff"),
+        )
+        val policy = authored(profiles = listOf(exact))
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        for (masked in listOf(null, "02:00:00:00:00:00", "00:00:00:00:00:00")) {
+            val blocked = policy.apply(AutomationEvent.NetworkChanged(wifi(bssid = masked)), 1_000L)
+            assertEquals(AutomationPhase.WAITING_FOR_WIFI_IDENTITY, blocked.state.phase)
+            assertNull(blocked.state.pendingStability)
+        }
+        policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = "Cafe", bssid = null)), 2_000L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 2_000L).decision)
+    }
+
+    @Test
+    fun disabledOrRemovedRulesNeverBlockBoot() {
+        val policy = authored()
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        val unknown = wifi(ssid = null, bssid = null)
+        policy.apply(AutomationEvent.NetworkChanged(unknown), 1_000L)
+        for (profiles in listOf(listOf(trustedHome.copy(enabled = false)), emptyList())) {
+            val ready = policy.apply(AutomationEvent.TrustedProfilesChanged(profiles), 1_100L)
+            assertNotNull(ready.state.pendingStability)
+        }
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 1_100L).decision)
+    }
+
+    @Test
+    fun switchingOffWifiMatchingReleasesOnlyThePendingBootRequest() {
+        val policy = authored()
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        val waiting = policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = null)), 100L)
+        assertEquals(AutomationPhase.WAITING_FOR_WIFI_IDENTITY, waiting.state.phase)
+        policy.apply(AutomationEvent.SettingsChanged(ConnectionAutomationSettings()), 200L)
+        val start = settle(policy, 200L)
+        assertEquals(AutomationDecision.CONNECT, start.decision)
+        assertEquals(AutomationReason.BOOT_INTENT, start.state.reason)
+        assertFalse(policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L).state.bootIntent)
+    }
+
+    @Test
+    fun manualConnectBypassesUnreadableWifiAndRunningVpnStaysUp() {
+        val policy = authored()
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = null, bssid = null)), 100L)
+        policy.apply(AutomationEvent.ManualConnect, 500L)
+        assertEquals(AutomationDecision.CONNECT, settle(policy, 500L).decision)
+        policy.apply(AutomationEvent.VpnRuntimeChanged(true), 1_500L)
+        val blocked = policy.apply(AutomationEvent.NetworkChanged(wifi().copy(identityKnown = false)), 2_000L)
+        assertNull(blocked.state.matched)
+        assertNull(blocked.state.pendingStability)
+        assertEquals(AutomationDecision.KEEP_CONNECTED, blocked.decision)
+    }
+
+    @Test
+    fun manualDisconnectWhileWaitingCancelsTheDeferredBootStart() {
+        val policy = authored(mobileData = true)
+        policy.apply(AutomationEvent.BootConnectRequested, 0L)
+        policy.apply(AutomationEvent.NetworkChanged(wifi(ssid = null)), 100L)
+        policy.apply(AutomationEvent.ManualDisconnect, 200L)
+        val changed = policy.apply(AutomationEvent.NetworkChanged(cellular()), 2_000L)
+        assertFalse(changed.state.bootIntent)
+        assertNull(changed.state.pendingStability)
+        assertEquals(AutomationDecision.PAUSED_BY_USER, changed.decision)
     }
 
     @Test

@@ -50,6 +50,7 @@ private fun PreviewHome(networks: List<SavedNetwork>, automation: AutomationStat
                 onOpenNetworks = {},
                 onOpenAddNetwork = {},
                 onOpenDiagnostics = {},
+                onOpenTrustedWifi = {},
             )
         }
     }

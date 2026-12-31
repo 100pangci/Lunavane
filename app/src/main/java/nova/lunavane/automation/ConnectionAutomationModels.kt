@@ -198,6 +198,7 @@ internal enum class VpnTransition {
 internal enum class AutomationPhase {
     IDLE,
     WAITING_FOR_NETWORK,
+    WAITING_FOR_WIFI_IDENTITY,
     WAITING_FOR_PERMISSION,
     CONNECTING,
     CONNECTED,
@@ -246,6 +247,7 @@ internal enum class AutomationReason {
     STABILITY_WINDOW,
     START_BACKOFF,
     TRUSTED_WIFI_MATCHED,
+    WIFI_IDENTITY_UNAVAILABLE,
     TRUSTED_WIFI_OVERRIDE,
     RECOVERY_INTENT,
     BOOT_INTENT,
@@ -308,6 +310,20 @@ internal data class AutomationState(
         get() = manualOverride != null && matched != null && manualOverride.profileId == matched.profileId
 
     val recoveryPending: Boolean get() = suspension?.recoveryIntent == true
+
+    /** A missing BSSID only matters for an exact rule on the observed SSID. */
+    val wifiMatchPending: Boolean
+        get() {
+            if (!settings.trustedWifiEnabled || physical.active != PhysicalTransport.WIFI || matched != null) {
+                return false
+            }
+            val wifi = physical.wifi?.takeIf { physical.identityKnown && it.hasSsid }
+            return trustedProfiles.any { rule ->
+                rule.enabled && (wifi == null ||
+                    (rule.ssid == wifi.ssid && rule.matchMode == TrustedWifiMatchMode.SSID_AND_BSSID &&
+                        normalizeObservedBssid(wifi.bssid) == null))
+            }
+        }
 
     /** True when the single automation listener must stay registered. */
     val requiresMonitor: Boolean

@@ -210,6 +210,9 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(automationRuntime) {
                         automationState.value = automationRuntime
                     }
+                    LaunchedEffect(automationRuntime.physical.identityKnown) {
+                        wifiPermissions.updateWifiPermissionState()
+                    }
 
                     LaunchedEffect(
                         state.tunnelActive,

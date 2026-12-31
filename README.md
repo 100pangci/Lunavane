@@ -28,7 +28,7 @@ Lunavane 是一个面向 Android 的 ZeroTier 客户端，使用官方 ZeroTier 
 - 支持多个 Moon Orbit 请求与 Moon World 文件管理：可通过系统文件选择器导入/导出 Moon，查看 World ID、Root、稳定端点和来源；本地删除 Moon 文件不会发送 Deorbit，也不会删除保存的 Orbit 请求。Moon 定义是否已加载始终显示为待确认，不根据 Peer 可见性推测。
 - 在设置中管理官方或自定义 Planet，并导入、导出、切换、删除自定义文件。切换 Planet 会在会话运行时完整重建 Core、TUN 和 UDP socket；节点身份目录保持不变。导入会检查文件结构、类型和大小，并在已有同 ID World 时要求 Core 的签名更新校验通过；首次导入没有既有签名密钥可供本应用认证。
 - 开机启动和开机自动连接默认关闭。启用自动连接后，系统广播只复用现有 VPN 服务入口、完整恢复已启用网络；需要 VPN 授权时会通过通知引导打开应用，不会从后台自动打开 Activity。手动断开后，本次开机期间不再自动重连。Android Always-on VPN 未宣告为受支持。
-- **设置 → 自动连接** 提供移动数据自动连接和可信 Wi-Fi 两项默认关闭的规则，以及暂停/恢复和快捷设置磁贴。两项规则只决定 VPN 会话是否存在，不改变数据面：单 Core、统一 TUN、多网络路由、应用过滤和底网完整恢复全部沿用既有实现。移动数据仅在蜂窝是当前活动的物理传输时启动会话；切回普通 Wi-Fi 不会断开。
+- **设置 → 自动连接** 提供移动数据自动连接和可信 Wi-Fi 两项默认关闭的规则，以及暂停/恢复和快捷设置磁贴。两项规则只决定 VPN 会话是否存在，单 Core、统一 TUN、多网络路由、应用过滤和底网完整恢复全部沿用既有实现。移动数据仅在蜂窝是当前活动的物理传输时启动会话，切回普通 Wi-Fi 不会断开。
 - 可信 Wi-Fi 支持多条规则（唯一 ID、显示名、SSID、可选 BSSID 集合、仅 SSID 或 SSID+BSSID 匹配、逐条启用）。位于匹配的可信网络时，稳定性窗口后完整停止 Core/TUN/UDP 并保留恢复意图，离开后自动重连；同一 SSID 多 BSSID 漫游不会抖动；未知、空白或被系统掩码的 SSID/BSSID 永不视为可信。可信网络上的手动连接是临时覆盖，直到用户断开或网络变化。手动断开优先级最高，并抑制本次开机的自动连接。
 - 定时通过 Native worker 只读查询 Core Peer 列表，显示 Peer 地址、角色、版本、延迟和路径；查询在 Native worker 上串行执行，并释放 Core 返回的查询结果。Peer 信息是节点级的，不证明某个 Peer 属于某一网络。
 - 提供 Material 3 / Material You 风格的四页界面：**首页**、**网络**、**基础设施**和**诊断**。首页以大号电源按钮控制整个多网络会话，并显示目标网络、已连接网络、虚拟地址、Peer 数量、底层网络和恢复阶段等摘要；网络页集中管理已保存网络，通过浮动按钮添加网络，按需展开网络详情、会话和 Peer；基础设施页统一管理 Moon Orbit/Deorbit 与 Planet/Moon World 文件；诊断页显示完整状态、路由冲突和事件日志。设置入口位于首页右上角；首页还会显示可信 Wi-Fi 暂停、自动化暂停、等待网络、等待 VPN 授权和后台监听受限等真实自动化状态，可信暂停使用与普通断开不同的卡片样式。
@@ -202,7 +202,7 @@ Manifest 声明的权限：
 - `POST_NOTIFICATIONS`：声明并在连接时请求通知权限（Android 13 及以上）；拒绝不会阻止 VPN 连接，但通知可能不可见。
 - `QUERY_ALL_PACKAGES`：为应用分流设置读取完整已安装应用目录，支持系统应用、无启动器应用、包名搜索和失效条目显示；查询在后台执行，目录只用于本机策略与界面，不上传。
 - `ACCESS_FINE_LOCATION` 与 `ACCESS_COARSE_LOCATION`（所有支持的版本，不设 `maxSdkVersion`）、`ACCESS_WIFI_STATE`：仅在可信 Wi-Fi 开启时读取当前连接 Wi-Fi 的 SSID/BSSID 用于本机匹配。这些字段在 Android 13+ 仍是位置敏感字段，需要位置权限并开启系统定位；`NEARBY_WIFI_DEVICES` 不能解锁它们，因此应用既不声明也不请求。移动数据自动连接不依赖位置权限。
-- `ACCESS_BACKGROUND_LOCATION`：在前台定位已授予后单独请求（Android 11+ 跳转系统位置设置页），让应用不可见时仍能读取 Wi-Fi 身份。前台定位是“仅使用时”授权，应用退到后台后 Android 会重新脱敏 SSID/BSSID；拒绝该权限只会让可信匹配在后台不可用，身份按未知处理、永不误判为可信。
+- `ACCESS_BACKGROUND_LOCATION` 在授予前台定位后单独请求。需要开机或后台识别可信 Wi-Fi 时，请打开系统定位，在 **设置 → 自动连接 → 可信 Wi-Fi** 中将位置权限设为“始终允许”。只有“使用期间允许”时，Android 可能在后台隐藏 SSID 或 BSSID。
 - 应用不扫描 Wi-Fi、不请求自身位置、不读取或保存 Wi-Fi 密码；后台监听服务声明的 `location` 类型只用于保持上述身份读取权限，且仅在可信 Wi-Fi 开启时声明。
 - Android 系统的 `BIND_VPN_SERVICE` 保护服务，并由用户通过系统 VPN 授权界面启用。
 
@@ -229,12 +229,13 @@ Manifest 声明的权限：
 - **有物理网络但 UDP socket 创建失败**：查看 **诊断** 页中的 socket 错误。如果系统拒绝 `Network.bindSocket()`，或绑定后仍报 “Network is unreachable”，应用会记录原因并使用已由 `VpnService.protect()` 排除在 VPN 路由之外的默认物理路由继续发送；若 socket 创建、VPN protect 或本地端口绑定失败，则继续有限退避重试。
 - **自定义 Planet 无法加载**：检查文件 World 类型和结构；服务会回退到官方 Planet 并在设置页显示提示。若当前 World 的更新签名无效，现有文件会保留。
 - **设备重启后未自动连接**：检查 **设置 → 开机启动** 两项开关、VPN 系统授权、至少一个启用网络及 Android 通知权限。若本次开机手动断开过连接，自动连接会保持抑制直至下次启动设备。
+- **等待识别 Wi-Fi** 表示当前 Wi-Fi 信息不足以核对已启用的可信规则。开机自动连接或自动恢复会等待，期间 VPN 尚未建立。可点通知打开应用、从首页检查可信 Wi-Fi 设置，或手动连接。确认匹配后保持暂停，确认不匹配或切到移动数据后继续原来的自动连接请求。已运行的 VPN 不会因身份暂时不可读而断开。
 - **Moon 文件与 Orbit 状态不同**：设置页的本地文件删除不会 Deorbit，也不会删除保存的 Seed 请求；需要停止 Core 中已加载的定义时，请在连接后单独执行 Core Deorbit。
 - **需要提交诊断**：在 **诊断** 页选择并复制必要信息，或截取相关区域，并先遮盖前述地址和 ID。应用不会自动导出或上传诊断内容。
 
 ## 多网络真机验收建议
 
-本地验证：232 项 JVM 单元测试通过（0 失败/错误/跳过），Android Lint 0 错误、69 条警告，Debug APK 构建成功。当前未连接真机或模拟器，未执行 Android VPN 路由、应用过滤、连接自动化与底层网络验收。多网络步骤见[多网络设备验收清单](docs/multi-network-device-testing.md)；移动数据、可信 Wi-Fi、开机与后台生命周期步骤见[智能连接设备验收清单](docs/smart-connectivity-device-testing.md)。
+2026-12-31 本地验证通过 295 项 JVM 单元测试，无失败、错误或跳过。Android Lint 报告 0 错误、85 条警告和 2 条提示，Debug APK 和 Android 测试 APK 均构建成功。MuMu Android 12 的开机、可信 Wi-Fi 和模拟蜂窝回调结果见[智能连接设备验收清单](docs/smart-connectivity-device-testing.md)。真实 SIM 切换与[多网络设备验收](docs/multi-network-device-testing.md)仍需另行验证。
 
 快速验收：
 
@@ -296,7 +297,7 @@ adb logcat -s ZeroTierNova
 ## 已知限制
 
 - 多网络尚未执行设备验收，不能据 JVM、Lint 和构建结果确认 Wi-Fi/蜂窝与双 SIM 切换、覆盖升级或长时间高负载下的稳定性。
-- 连接自动化尚未执行设备验收。可信 Wi-Fi 匹配依赖 Android 提供的 SSID/BSSID；无权限、系统位置关闭、未授予“始终允许”且应用不可见，或厂商限制下会返回未知身份，此时规则不会匹配，也不会自动断开。
+- 已在 MuMu Android 12 验证开机与可信 Wi-Fi 策略。可信 Wi-Fi 匹配依赖系统提供的 SSID/BSSID，启用精确匹配时需要至少一个可用的 BSSID。系统掩码不能作为接入点保存。
 - 应用被强制停止或进程被系统终止后，ConnectivityManager 回调停止送达，直到用户重新打开应用或系统重新启动前台服务。应用不绕过强制停止，也不要求禁用电池优化。
 - 移动数据自动连接依赖 Android 报告蜂窝为活动物理网络；部分厂商系统在 Wi-Fi 与蜂窝并存时行为不同，需按设备验收清单确认。
 - CI 运行 JVM 单元测试、Android Lint 并构建应用及设备测试 APK，但不执行设备测试。连接测试设备后可用 `./gradlew --no-daemon :app:connectedDebugAndroidTest` 验证文件传输与页面重建；每次正式发布仍需按发布手册做真机验收。

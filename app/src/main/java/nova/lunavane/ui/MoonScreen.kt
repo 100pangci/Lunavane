@@ -373,6 +373,7 @@ private fun MoonWorldCard(
                         if (coreDeorbit) R.string.moon_deorbit_confirm_body
                         else R.string.moon_remove_local_confirm_body,
                     ),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {

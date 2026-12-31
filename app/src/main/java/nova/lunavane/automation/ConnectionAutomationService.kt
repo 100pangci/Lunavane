@@ -138,6 +138,7 @@ internal class ConnectionAutomationService : Service() {
         val signature = listOf(
             state.phase.name,
             state.pausedByUser,
+            state.recoveryPending,
             state.matched?.profileId.orEmpty(),
             state.physical.active?.name.orEmpty(),
             state.transition.name,
@@ -218,8 +219,12 @@ internal class ConnectionAutomationService : Service() {
         )
         val body = when {
             state.pausedByUser -> getString(R.string.automation_notification_paused)
+            state.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI && !state.recoveryPending ->
+                getString(R.string.home_automation_suspended_manual_body)
             state.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
                 getString(R.string.automation_notification_suspended)
+            state.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY ->
+                getString(R.string.automation_notification_waiting_wifi)
             state.phase == AutomationPhase.WAITING_FOR_NETWORK ->
                 getString(R.string.automation_notification_waiting_network)
             else -> getString(R.string.automation_notification_watching)
