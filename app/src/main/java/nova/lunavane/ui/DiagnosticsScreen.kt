@@ -713,6 +713,7 @@ private fun AutomationDiagnosticsCard(
             value = when {
                 automationState.matched != null ->
                     stringResource(R.string.automation_current_match_trusted, automationState.matched.profileName)
+                automationState.wifiMatchPending -> stringResource(R.string.automation_current_match_unknown)
                 automationState.physical.wifi?.hasSsid == true ->
                     stringResource(R.string.automation_current_match_none)
                 else -> stringResource(R.string.automation_current_match_unknown)

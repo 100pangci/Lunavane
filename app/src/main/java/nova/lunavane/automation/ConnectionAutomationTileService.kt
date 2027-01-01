@@ -111,6 +111,8 @@ internal class ConnectionAutomationTileService : TileService() {
             state.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI ->
                 getString(R.string.tile_subtitle_trusted_wifi)
             failed -> getString(R.string.tile_subtitle_error)
+            state.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY ->
+                getString(R.string.automation_phase_waiting_wifi)
             state.phase == AutomationPhase.WAITING_FOR_NETWORK ->
                 getString(R.string.tile_subtitle_waiting_network)
             connecting -> getString(R.string.tile_subtitle_connecting)

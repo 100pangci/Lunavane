@@ -232,6 +232,10 @@ internal fun LunavaneApp(
                             onOpenNetworks = { tab = AppTab.NETWORKS },
                             onOpenAddNetwork = { addNetworkRequested = true; tab = AppTab.NETWORKS },
                             onOpenDiagnostics = { tab = AppTab.DIAGNOSTICS },
+                            onOpenTrustedWifi = {
+                                settingsPage = SettingsPage.TRUSTED_WIFI
+                                settingsOpen = true
+                            },
                         )
                         AppTab.NETWORKS -> NetworksScreen(
                             state = state,

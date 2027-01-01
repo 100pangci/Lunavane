@@ -222,9 +222,7 @@ internal class ConnectionAutomationPolicy(
         } else {
             next = recomputeMatch(next)
         }
-        if (!settings.anyEnabled && !next.forceConnect) {
-            next = next.copy(bootIntent = false)
-        }
+        // The boot request is independent of the mobile and Wi-Fi rule switches.
         return next
     }
 
@@ -236,13 +234,7 @@ internal class ConnectionAutomationPolicy(
         val sameEnvironment = physical.environmentKey == current.physical.environmentKey
         var next = current.copy(
             physical = physical,
-            matched = if (current.settings.trustedWifiEnabled &&
-                physical.active == PhysicalTransport.WIFI
-            ) {
-                matchTrustedWifi(physical.wifi, current.trustedProfiles)
-            } else {
-                null
-            },
+            matched = trustedMatch(current, physical),
             // The physical environment changed, so a previously failed start may be
             // attempted again. Pending windows are matched by their own condition key:
             // the physical environment for connect windows, the matched rule for
@@ -270,14 +262,15 @@ internal class ConnectionAutomationPolicy(
         return next
     }
 
-    private fun recomputeMatch(current: AutomationState): AutomationState {
-        if (!current.settings.trustedWifiEnabled ||
-            current.physical.active != PhysicalTransport.WIFI
-        ) {
-            return current.copy(matched = null)
-        }
-        return current.copy(matched = matchTrustedWifi(current.physical.wifi, current.trustedProfiles))
+    private fun trustedMatch(current: AutomationState, physical: PhysicalNetworkSnapshot): TrustedWifiMatch? {
+        if (!current.settings.trustedWifiEnabled || physical.active != PhysicalTransport.WIFI ||
+            !physical.identityKnown
+        ) return null
+        return matchTrustedWifi(physical.wifi, current.trustedProfiles)
     }
+
+    private fun recomputeMatch(current: AutomationState): AutomationState =
+        current.copy(matched = trustedMatch(current, current.physical))
 
     private fun onRuntimeChanged(
         current: AutomationState,
@@ -647,6 +640,17 @@ internal class ConnectionAutomationPolicy(
                 reason = AutomationReason.VPN_NOT_AUTHORIZED,
             ) to AutomationDecision.WAIT_FOR_PERMISSION
         }
+        // Redaction is not evidence that we left a trusted network. Keep boot and
+        // recovery requests pending until callbacks or a rule edit resolve the match.
+        // Running sessions and explicit connects never go through this gate.
+        if (current.hasEnabledNetworks && current.wifiMatchPending) {
+            return current.copy(
+                phase = AutomationPhase.WAITING_FOR_WIFI_IDENTITY,
+                reason = AutomationReason.WIFI_IDENTITY_UNAVAILABLE,
+                pendingStability = null,
+                confirmedKey = null,
+            ) to AutomationDecision.NONE
+        }
         if (current.failedStartKey != null && current.failedStartKey == current.physical.environmentKey) {
             // Bounded retries: wait for the scheduled backoff, then allow one more
             // start. Once the list is exhausted the environment stays backed off
@@ -716,15 +720,7 @@ internal class ConnectionAutomationPolicy(
     private fun nextSuspendKey(
         current: AutomationState,
         physical: PhysicalNetworkSnapshot,
-    ): String? {
-        if (!current.settings.trustedWifiEnabled ||
-            physical.active != PhysicalTransport.WIFI
-        ) {
-            return null
-        }
-        return matchTrustedWifi(physical.wifi, current.trustedProfiles)
-            ?.let(::suspendConditionKey)
-    }
+    ): String? = trustedMatch(current, physical)?.let(::suspendConditionKey)
 
     private fun startDecision(
         current: AutomationState,

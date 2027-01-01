@@ -15,6 +15,7 @@ internal fun automationPhaseLabel(phase: AutomationPhase): String = stringResour
     when (phase) {
         AutomationPhase.IDLE -> R.string.automation_phase_idle
         AutomationPhase.WAITING_FOR_NETWORK -> R.string.automation_phase_waiting_network
+        AutomationPhase.WAITING_FOR_WIFI_IDENTITY -> R.string.automation_phase_waiting_wifi
         AutomationPhase.WAITING_FOR_PERMISSION -> R.string.automation_phase_waiting_permission
         AutomationPhase.CONNECTING -> R.string.automation_phase_connecting
         AutomationPhase.CONNECTED -> R.string.automation_phase_connected
@@ -32,6 +33,7 @@ internal fun automationReasonLabel(reason: AutomationReason): String = stringRes
         AutomationReason.STABILITY_WINDOW -> R.string.automation_reason_stability
         AutomationReason.START_BACKOFF -> R.string.automation_reason_backoff
         AutomationReason.TRUSTED_WIFI_MATCHED -> R.string.automation_reason_trusted
+        AutomationReason.WIFI_IDENTITY_UNAVAILABLE -> R.string.automation_current_wifi_unreadable
         AutomationReason.TRUSTED_WIFI_OVERRIDE -> R.string.automation_reason_override
         AutomationReason.RECOVERY_INTENT -> R.string.automation_reason_recovery
         AutomationReason.BOOT_INTENT -> R.string.automation_reason_boot

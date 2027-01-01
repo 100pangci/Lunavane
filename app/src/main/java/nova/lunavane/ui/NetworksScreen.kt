@@ -286,7 +286,10 @@ private fun AddNetworkDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.networks_add_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = networkId,
                     onValueChange = { networkId = sanitizeHexInput(it, 16); error = "" },
@@ -604,6 +607,7 @@ private fun SavedNetworkCard(
                     stringResource(
                         if (active) R.string.networks_delete_active else R.string.networks_delete_body,
                     ),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
