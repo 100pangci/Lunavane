@@ -1,6 +1,11 @@
 package nova.lunavane.ui.components
 
-import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -36,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -222,6 +226,8 @@ internal fun ClickableRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onClick: () -> Unit,
+    leading: (@Composable () -> Unit)? = null,
+    monospaceTitle: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -233,11 +239,19 @@ internal fun ClickableRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(14.dp))
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = title,
+                style = if (monospaceTitle) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                fontFamily = if (monospaceTitle) FontFamily.Monospace else null,
+            )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
@@ -281,19 +295,24 @@ internal fun InlineHint(text: String, modifier: Modifier = Modifier) {
 /** Equal-width, accessible navigation within a page; never scrolls an unrelated page. */
 @Composable
 internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
     Row(
-        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(4.dp)
+        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth().height(IntrinsicSize.Min)
+            .drawBehind {
+                drawLine(colors.outlineVariant, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+            }
             .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         labels.forEachIndexed { index, label ->
             val active = index == selected
             Box(
-                modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .drawBehind {
+                        if (active) {
+                            val y = size.height - 1.dp.toPx()
+                            drawLine(colors.primary, Offset(size.width * .2f, y), Offset(size.width * .8f, y), 3.dp.toPx())
+                        }
+                    }
                     .selectable(selected = active, onClick = { onSelect(index) }, role = Role.Tab)
                     .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -302,7 +321,7 @@ internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> 
                     label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (active) colors.primary else colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }

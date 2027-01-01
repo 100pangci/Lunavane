@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -152,7 +153,11 @@ internal fun HomeScreen(
         val centerSetup = setup && !hasNotices
         val centerIdle = !setup && !state.tunnelActive && !actionPending && !hasNotices && automationHeadline == null
         val compactHome = maxHeight < 480.dp
-        val buttonSize = if (compactHome) 116.dp else 176.dp
+        val buttonSize = when {
+            compactHome -> 120.dp
+            maxHeight < 560.dp -> 168.dp
+            else -> 208.dp
+        }
         Box(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(ScreenContentPadding),
             contentAlignment = Alignment.TopCenter,
@@ -196,7 +201,7 @@ internal fun HomeScreen(
                     }
                 } else {
                         Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = if (compactHome) 12.dp else 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -253,9 +258,20 @@ internal fun HomeScreen(
                             }
                         }
                         if (hasNetworks) {
-                            SectionCard(compact = true) {
+                            val target = profiles.singleOrNull { it.networkId in enabledNetworkIds }
+                            SectionCard(modifier = Modifier.widthIn(max = 420.dp), compact = true) {
                                 ClickableRow(
-                                    title = stringResource(R.string.nav_networks),
+                                    title = target?.let { it.name.ifBlank { it.networkId } }
+                                        ?: stringResource(R.string.nav_networks),
+                                    monospaceTitle = target != null && target.name.isBlank(),
+                                    leading = {
+                                        Icon(
+                                            painterResource(R.drawable.ic_luna_mesh),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    },
                                     subtitle = stringResource(R.string.home_enabled_networks, enabledCount, profiles.size),
                                     onClick = onOpenNetworks,
                                 )

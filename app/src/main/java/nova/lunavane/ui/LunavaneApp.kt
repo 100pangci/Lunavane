@@ -370,7 +370,10 @@ private fun AppScaffold(
         Row(Modifier.fillMaxSize()) {
             if (rail && !settingsOpen) {
                 NavigationRail(containerColor = colors.surfaceContainerLow) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    ) {
                         AppTab.entries.forEach { entry ->
                             NavigationRailItem(
                                 selected = tab == entry,
@@ -378,8 +381,8 @@ private fun AppScaffold(
                                 icon = { Icon(painterResource(entry.icon), contentDescription = null) },
                                 label = { TabLabel(entry) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = colors.primary,
-                                    selectedIconColor = colors.onPrimary,
+                                    indicatorColor = colors.primaryContainer,
+                                    selectedIconColor = colors.onPrimaryContainer,
                                     selectedTextColor = colors.primary,
                                 ),
                             )
@@ -401,8 +404,8 @@ private fun AppScaffold(
                                     icon = { Icon(painterResource(entry.icon), contentDescription = null) },
                                     label = { TabLabel(entry) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = colors.primary,
-                                        selectedIconColor = colors.onPrimary,
+                                        indicatorColor = colors.primaryContainer,
+                                        selectedIconColor = colors.onPrimaryContainer,
                                         selectedTextColor = colors.primary,
                                     ),
                                 )

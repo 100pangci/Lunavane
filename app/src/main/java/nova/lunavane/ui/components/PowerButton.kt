@@ -60,18 +60,18 @@ internal fun PowerButton(
     val containerColor = when {
         connected -> colors.primary
         failure -> colors.errorContainer
-        else -> colors.surfaceContainerLowest
+        else -> colors.primaryContainer
     }
     val ringColor = when {
         connected -> colors.primary
         failure -> colors.error
         busy -> colors.primary
-        else -> colors.outlineVariant
+        else -> colors.primary
     }
     val iconColor = when {
         connected -> colors.onPrimary
         failure -> colors.onErrorContainer
-        enabled -> colors.primary
+        enabled -> colors.onPrimaryContainer
         else -> colors.onSurfaceVariant
     }
 
@@ -128,7 +128,7 @@ internal fun PowerButton(
             val arcSize = Size(radius * 2f, radius * 2f)
 
             drawCircle(
-                color = colors.outlineVariant.copy(alpha = 0.7f),
+                color = ringColor.copy(alpha = 0.24f),
                 radius = radius,
                 style = Stroke(width = strokeWidth),
             )
@@ -154,9 +154,11 @@ internal fun PowerButton(
                 )
             }
 
-            drawCircle(ringColor.copy(alpha = .12f), radius * .88f)
+            if (!busy && !connected && !failure) {
+                // A fixed satellite distinguishes idle from the moving progress arc.
+                drawCircle(ringColor, radius * .055f, center + Offset(radius * .8f, -radius * .6f))
+            }
             drawCircle(containerColor, radius * .80f)
-            drawCircle(ringColor.copy(alpha = .35f), radius * .80f, style = Stroke(1.dp.toPx()))
             val glyphRadius = radius * .35f
             drawArc(
                 color = iconColor,

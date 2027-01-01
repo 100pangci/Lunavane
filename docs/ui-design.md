@@ -10,6 +10,13 @@ Design direction: a calm, precise native Android network utility. Preserve the e
 - Network list and session/peer inspection are separate views. Network details open from the entry; overflow actions are anchored to their button. Moon Orbit is a dialog rather than an always-visible form. Diagnostics and traffic routing have independent tabs and scroll states. Saving a routing policy or app selection remains reachable without scrolling to the top.
 - Keep existing VPN, configuration, automation, permissions and routing semantics. Do not invent status or imply a route exists before installation.
 
+## Connection and navigation details
+
+- When exactly one network is enabled, show its saved name or monospace ID above the enabled count. Keep the count and a generic title for multiple targets. The row opens Networks. Only the power control starts a connection.
+- Use a static dot on the idle power ring and a moving arc during progress when motion is enabled. Use tonal navigation indicators and an underline for tabs. Keep tab heights equal when a label wraps.
+- Place the Orbit action alongside the Moon empty state. In Diagnostics, omit unavailable recovery, underlay, MTU and identifier rows and show rebuilding only while it is in progress.
+- At 320dp with 130% font scale, check that an unnamed network’s 16-digit ID fits on the home row and that the full row opens the saved list.
+
 ## Device acceptance checklist
 
 Verify at 320, 360 and 411dp widths; landscape and tablet; dark/light and dynamic/static colors; default and enlarged font scale. Confirm no clipped titles, tabs, buttons, dialogs or data; center alignment of the full empty-state group, consistent card edges, and no placeholder runtime details before a session exists.

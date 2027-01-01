@@ -136,8 +136,8 @@
     <string name="home_no_enabled_network">尚未启用网络</string>
     <string name="home_enabled_networks">已启用 %1$d / %2$d 个网络</string>
     <string name="home_status_disconnected">未连接</string>
-    <string name="home_desc_disconnected">点击电源按钮连接 ZeroTier 网络。</string>
-    <string name="home_desc_multi_disconnected">点击电源按钮加入已启用的 ZeroTier 网络。</string>
+    <string name="home_desc_disconnected">点按电源键连接网络</string>
+    <string name="home_desc_multi_disconnected">点按电源键连接已启用的网络</string>
     <string name="home_status_connecting">正在连接</string>
     <string name="home_desc_connecting">正在启动 ZeroTier 节点并加入网络。</string>
     <string name="home_desc_multi_connecting_start">正在启动 ZeroTier 节点并加入已启用的网络。</string>
@@ -333,7 +333,7 @@
     <string name="moon_status_definition">Moon 定义</string>
     <string name="moon_status_definition_desc">Core API 无法确认加载了哪个 Moon 定义，因此该状态始终待确认。</string>
     <string name="moon_saved_title">已保存的 Moon</string>
-    <string name="moon_saved_empty">没有已保存的 Moon Orbit 请求。</string>
+    <string name="moon_saved_empty">暂无已保存的 Moon 请求</string>
     <string name="moon_seed_visibility_pending">待确认</string>
     <string name="moon_seed_visibility_visible">可见</string>
     <string name="moon_seed_visibility_not_visible">不可见</string>

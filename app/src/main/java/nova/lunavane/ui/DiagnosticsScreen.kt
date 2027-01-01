@@ -131,31 +131,21 @@ internal fun DiagnosticsScreen(
                     label = stringResource(R.string.diagnostics_udp),
                     value = udpStatusLabel(state),
                 )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_recovery),
-                    value = if (state.tunnelActive) {
-                        recoveryPhaseLabel(state.recoveryPhase)
-                    } else {
-                        stringResource(R.string.value_unavailable)
-                    },
-                )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_underlay),
-                    value = underlayLabel(state.underlayTransport),
-                )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_rebuilding),
-                    value = if (state.rebuildingUnderlay) {
-                        stringResource(R.string.diagnostics_rebuilding_value)
-                    } else {
-                        stringResource(R.string.value_unavailable)
-                    },
-                )
-                DataRow(
-                    label = stringResource(R.string.diagnostics_tun_mtu),
-                    value = state.tunMtu?.toString() ?: stringResource(R.string.value_unavailable),
-                    monospace = true,
-                )
+                if (state.tunnelActive) {
+                    DataRow(stringResource(R.string.diagnostics_recovery), recoveryPhaseLabel(state.recoveryPhase))
+                }
+                if (state.underlayTransport != null) {
+                    DataRow(stringResource(R.string.diagnostics_underlay), underlayLabel(state.underlayTransport))
+                }
+                if (state.rebuildingUnderlay) {
+                    DataRow(
+                        stringResource(R.string.diagnostics_rebuilding),
+                        stringResource(R.string.diagnostics_rebuilding_value),
+                    )
+                }
+                state.tunMtu?.let { mtu ->
+                    DataRow(stringResource(R.string.diagnostics_tun_mtu), mtu.toString(), monospace = true)
+                }
                 DataRow(
                     label = stringResource(R.string.diagnostics_peers),
                     value = if (state.peersQueried) {
@@ -175,18 +165,16 @@ internal fun DiagnosticsScreen(
                             .ifBlank { stringResource(R.string.value_unavailable) },
                         monospace = true,
                     )
-                } else {
+                } else if (state.networkId.isNotBlank()) {
                     DataRow(
                         label = stringResource(R.string.diagnostics_network_id),
-                        value = state.networkId.ifBlank { stringResource(R.string.value_unavailable) },
+                        value = state.networkId,
                         monospace = true,
                     )
                 }
-                DataRow(
-                    label = stringResource(R.string.diagnostics_node_id),
-                    value = state.nodeAddress.ifBlank { stringResource(R.string.value_unavailable) },
-                    monospace = true,
-                )
+                if (state.nodeAddress.isNotBlank()) {
+                    DataRow(stringResource(R.string.diagnostics_node_id), state.nodeAddress, monospace = true)
+                }
                 if (multiNetwork) {
                     DataRow(
                         label = stringResource(R.string.diagnostics_sync_request),

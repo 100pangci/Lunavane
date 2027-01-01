@@ -7,6 +7,10 @@ import nova.lunavane.ui.components.ClickableRow
 import nova.lunavane.ui.components.ScreenContentPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,7 +75,7 @@ internal fun MoonScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item {
+        if (groups.isNotEmpty()) item {
             SectionHeader(
                 title = stringResource(R.string.moon_saved_title),
                 trailing = {
@@ -88,15 +92,26 @@ internal fun MoonScreen(
             )
         }
         item {
-            Button(onClick = { orbitDialogOpen = true }, modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
-                Text(stringResource(R.string.moon_orbit_title))
+            Column(
+                modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth()
+                    .padding(vertical = if (groups.isEmpty()) 28.dp else 0.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (groups.isEmpty()) {
+                    Icon(
+                        painterResource(R.drawable.ic_luna_orbit),
+                        contentDescription = null,
+                        modifier = Modifier.size(56.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    EmptyMessage(stringResource(R.string.moon_saved_empty))
+                }
+                Button(onClick = { orbitDialogOpen = true }) {
+                    Text(stringResource(R.string.moon_orbit_title))
+                }
             }
         }
-        if (groups.isEmpty()) {
-            item {
-                SectionCard { EmptyMessage(stringResource(R.string.moon_saved_empty)) }
-            }
-        } else {
+        if (groups.isNotEmpty()) {
             groups.forEach { group ->
                 item(key = group.worldId) {
                     MoonWorldCard(
