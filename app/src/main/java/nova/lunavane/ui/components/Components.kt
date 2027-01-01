@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+internal val TabContentWidth = 760.dp
 internal val ScreenContentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
 
 internal enum class StatusTone {
@@ -109,7 +110,7 @@ internal fun SectionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
-        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth(),
+        modifier = modifier.widthIn(max = TabContentWidth).fillMaxWidth(),
         shape = if (compact) MaterialTheme.shapes.medium else MaterialTheme.shapes.large,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .48f)),
         colors = CardDefaults.cardColors(
@@ -206,7 +207,7 @@ internal fun SectionHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth(),
+        modifier = modifier.widthIn(max = TabContentWidth).fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -297,7 +298,7 @@ internal fun InlineHint(text: String, modifier: Modifier = Modifier) {
 internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth().height(IntrinsicSize.Min)
+        modifier = modifier.widthIn(max = TabContentWidth).fillMaxWidth().height(IntrinsicSize.Min)
             .drawBehind {
                 drawLine(colors.outlineVariant, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
             }
@@ -310,7 +311,13 @@ internal fun ScreenTabs(labels: List<String>, selected: Int, onSelect: (Int) -> 
                     .drawBehind {
                         if (active) {
                             val y = size.height - 1.dp.toPx()
-                            drawLine(colors.primary, Offset(size.width * .2f, y), Offset(size.width * .8f, y), 3.dp.toPx())
+                            val halfWidth = minOf(size.width * .3f, 48.dp.toPx())
+                            drawLine(
+                                colors.primary,
+                                Offset(center.x - halfWidth, y),
+                                Offset(center.x + halfWidth, y),
+                                3.dp.toPx(),
+                            )
                         }
                     }
                     .selectable(selected = active, onClick = { onSelect(index) }, role = Role.Tab)

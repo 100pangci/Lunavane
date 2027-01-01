@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +53,8 @@ import nova.lunavane.ui.components.DataRow
 import nova.lunavane.ui.components.PowerButton
 import nova.lunavane.ui.components.ScreenContentPadding
 import nova.lunavane.ui.components.SectionCard
+
+internal val HomeSplitWidth = 880.dp
 
 @Composable
 internal fun HomeScreen(
@@ -147,27 +151,22 @@ internal fun HomeScreen(
     val presentation = homePresentation(hasNetworks, enabledCount, state.tunnelActive, actionPending)
     val setup = presentation != HomePresentation.SESSION
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val viewportHeight = (maxHeight - 24.dp).coerceAtLeast(0.dp)
+        val split = state.tunnelActive && maxWidth >= 760.dp && maxWidth > maxHeight
         val hasNotices = bootNotice != null || permissionDenied || automationBlocked != null ||
             automationState.phase == AutomationPhase.PAUSED_BY_USER || status.isFailure
         val centerSetup = setup && !hasNotices
         val centerIdle = !setup && !state.tunnelActive && !actionPending && !hasNotices && automationHeadline == null
         val compactHome = maxHeight < 480.dp
         val buttonSize = when {
+            split && maxHeight >= 400.dp -> 200.dp
             compactHome -> 120.dp
-            maxHeight < 560.dp -> 168.dp
+            state.tunnelActive || maxHeight < 560.dp -> 168.dp
             else -> 208.dp
         }
-        Box(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(ScreenContentPadding),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Column(
-                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
-                    .heightIn(min = if (centerSetup || centerIdle) viewportHeight else 0.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = if (centerSetup || centerIdle) Arrangement.Center else Arrangement.spacedBy(12.dp),
-            ) {
+        HomeLayout(
+            split = split,
+            centered = centerSetup || centerIdle,
+            control = {
                 if (setup) {
                     // One state, one explanation, one action. No disabled power
                     // control or empty detail table before a network exists.
@@ -200,83 +199,85 @@ internal fun HomeScreen(
                         }
                     }
                 } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = if (compactHome) 12.dp else 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            PowerButton(
-                                status = status,
-                                enabled = powerEnabled,
-                                contentDescription = powerDescription,
-                                stateDescription = automationHeadline?.takeUnless { state.tunnelActive } ?: connectionStatusLabel(status),
-                                onClick = {
-                                    when {
-                                        enabledCount == 0 -> onOpenNetworks()
-                                        powerConnects -> onConnect()
-                                        else -> onDisconnect()
-                                    }
-                                },
-                                diameter = buttonSize,
-                            )
-                            Crossfade(
-                                targetState = status,
-                                animationSpec = if (motionEnabled) tween(150) else snap(),
-                                label = "connection-status",
-                            ) { shownStatus ->
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = if (!state.tunnelActive && automationHeadline != null) automationHeadline
-                                            else connectionStatusLabel(shownStatus),
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = when {
-                                            shownStatus.isFailure -> MaterialTheme.colorScheme.error
-                                            shownStatus == ConnectionStatus.CONNECTED || (!state.tunnelActive && automationHeadline != null) -> MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.onSurface
-                                        },
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    Text(
-                                        text = if (!state.tunnelActive && automationBody != null) automationBody
-                                            else connectionStatusDescription(shownStatus, state),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = if (compactHome || state.tunnelActive) 12.dp else 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PowerButton(
+                            status = status,
+                            enabled = powerEnabled,
+                            contentDescription = powerDescription,
+                            stateDescription = automationHeadline?.takeUnless { state.tunnelActive } ?: connectionStatusLabel(status),
+                            onClick = {
+                                when {
+                                    enabledCount == 0 -> onOpenNetworks()
+                                    powerConnects -> onConnect()
+                                    else -> onDisconnect()
                                 }
-                            }
-                            if (connectPending) {
-                                TextButton(onClick = onCancelConnect) { Text(stringResource(R.string.action_cancel_connect)) }
-                            } else if (!state.tunnelActive && automationState.phase == AutomationPhase.PAUSED_BY_USER) {
-                                TextButton(onClick = onResumeAutomation) { Text(stringResource(R.string.automation_resume)) }
-                            } else if (!state.tunnelActive && automationState.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY) {
-                                TextButton(onClick = onOpenTrustedWifi) {
-                                    Text(stringResource(R.string.automation_trusted_wifi_manage))
-                                }
-                            } else if (!state.tunnelActive && automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
-                                TextButton(onClick = onOpenDiagnostics) { Text(stringResource(R.string.action_open_diagnostics)) }
-                            }
-                        }
-                        if (hasNetworks) {
-                            val target = profiles.singleOrNull { it.networkId in enabledNetworkIds }
-                            SectionCard(modifier = Modifier.widthIn(max = 420.dp), compact = true) {
-                                ClickableRow(
-                                    title = target?.let { it.name.ifBlank { it.networkId } }
-                                        ?: stringResource(R.string.nav_networks),
-                                    monospaceTitle = target != null && target.name.isBlank(),
-                                    leading = {
-                                        Icon(
-                                            painterResource(R.drawable.ic_luna_mesh),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(28.dp),
-                                        )
+                            },
+                            diameter = buttonSize,
+                        )
+                        Crossfade(
+                            targetState = status,
+                            animationSpec = if (motionEnabled) tween(150) else snap(),
+                            label = "connection-status",
+                        ) { shownStatus ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = if (!state.tunnelActive && automationHeadline != null) automationHeadline
+                                        else connectionStatusLabel(shownStatus),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = when {
+                                        shownStatus.isFailure -> MaterialTheme.colorScheme.error
+                                        shownStatus == ConnectionStatus.CONNECTED || (!state.tunnelActive && automationHeadline != null) -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurface
                                     },
-                                    subtitle = stringResource(R.string.home_enabled_networks, enabledCount, profiles.size),
-                                    onClick = onOpenNetworks,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = if (!state.tunnelActive && automationBody != null) automationBody
+                                        else connectionStatusDescription(shownStatus, state),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
+                        if (connectPending) {
+                            TextButton(onClick = onCancelConnect) { Text(stringResource(R.string.action_cancel_connect)) }
+                        } else if (!state.tunnelActive && automationState.phase == AutomationPhase.PAUSED_BY_USER) {
+                            TextButton(onClick = onResumeAutomation) { Text(stringResource(R.string.automation_resume)) }
+                        } else if (!state.tunnelActive && automationState.phase == AutomationPhase.WAITING_FOR_WIFI_IDENTITY) {
+                            TextButton(onClick = onOpenTrustedWifi) {
+                                Text(stringResource(R.string.automation_trusted_wifi_manage))
+                            }
+                        } else if (!state.tunnelActive && automationState.phase == AutomationPhase.SUSPENDED_BY_TRUSTED_WIFI) {
+                            TextButton(onClick = onOpenDiagnostics) { Text(stringResource(R.string.action_open_diagnostics)) }
+                        }
+                    }
+                }
+            },
+            details = {
+                if (!setup && hasNetworks) {
+                    val target = profiles.singleOrNull { it.networkId in enabledNetworkIds }
+                    SectionCard(compact = !state.tunnelActive) {
+                        ClickableRow(
+                            title = target?.let { it.name.ifBlank { it.networkId } }
+                                ?: stringResource(R.string.nav_networks),
+                            monospaceTitle = target != null && target.name.isBlank(),
+                            leading = {
+                                Icon(
+                                    painterResource(R.drawable.ic_luna_mesh),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            },
+                            subtitle = stringResource(R.string.home_enabled_networks, enabledCount, profiles.size),
+                            onClick = onOpenNetworks,
+                        )
+                    }
                 }
                 if ((setup || state.tunnelActive) && automationState.phase == AutomationPhase.PAUSED_BY_USER) {
                     PromptCard(
@@ -387,7 +388,7 @@ internal fun HomeScreen(
                 }
 
                 if (homeShowsRuntimeDetails(state.tunnelActive)) SectionCard(title = stringResource(R.string.home_connection_details)) {
-                    if (multiNetwork) {
+                    if (multiNetwork && state.targetNetworkIds.size > 1) {
                         DataRow(
                             label = stringResource(R.string.home_metric_networks),
                             value = stringResource(
@@ -396,7 +397,7 @@ internal fun HomeScreen(
                                 state.targetNetworkIds.size,
                             ),
                         )
-                    } else {
+                    } else if (!multiNetwork) {
                         DataRow(
                             label = stringResource(R.string.home_metric_network),
                             value = state.networkName.ifBlank { state.networkId }
@@ -441,8 +442,41 @@ internal fun HomeScreen(
                         )
                     }
                 }
+            },
+        )
+    }
+}
 
-                if (!centerSetup && !centerIdle) Spacer(Modifier.height(8.dp))
+@Composable
+private fun HomeLayout(
+    split: Boolean,
+    centered: Boolean,
+    control: @Composable () -> Unit,
+    details: @Composable () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().padding(ScreenContentPadding), contentAlignment = Alignment.Center) {
+        if (split) {
+            Row(
+                modifier = Modifier.widthIn(max = HomeSplitWidth).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(.42f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.Center,
+                ) { control() }
+                Column(
+                    modifier = Modifier.weight(.58f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                ) { details() }
+            }
+        } else {
+            Column(
+                modifier = Modifier.widthIn(max = 480.dp).fillMaxSize().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (centered) Arrangement.Center else Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                control()
+                details()
             }
         }
     }

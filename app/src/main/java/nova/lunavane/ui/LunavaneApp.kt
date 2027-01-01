@@ -5,7 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import nova.lunavane.ui.components.TabContentWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -366,13 +372,14 @@ private fun AppScaffold(
 ) {
     BoxWithConstraints(modifier) {
         val rail = useNavigationRail(maxWidth)
+        val railGap = if (maxHeight < 400.dp) 4.dp else 20.dp
         val colors = MaterialTheme.colorScheme
         Row(Modifier.fillMaxSize()) {
             if (rail && !settingsOpen) {
                 NavigationRail(containerColor = colors.surfaceContainerLow) {
                     Column(
-                        Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                        Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = railGap),
+                        verticalArrangement = Arrangement.spacedBy(railGap, Alignment.CenterVertically),
                     ) {
                         AppTab.entries.forEach { entry ->
                             NavigationRailItem(
@@ -393,7 +400,16 @@ private fun AppScaffold(
             Scaffold(
                 modifier = Modifier.weight(1f),
                 containerColor = colors.background,
-                topBar = topBar,
+                topBar = {
+                    if (rail && !settingsOpen) {
+                        val contentWidth = if (tab == AppTab.HOME) HomeSplitWidth else TabContentWidth
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.widthIn(max = contentWidth + 32.dp)) { topBar() }
+                        }
+                    } else {
+                        topBar()
+                    }
+                },
                 bottomBar = {
                     if (!rail && !settingsOpen) {
                         NavigationBar(containerColor = colors.surfaceContainerLow) {

@@ -76,6 +76,7 @@ import nova.lunavane.ui.components.SectionCard
 import nova.lunavane.ui.components.SectionHeader
 import nova.lunavane.ui.components.ScreenTabs
 import nova.lunavane.ui.components.StatusPill
+import nova.lunavane.ui.components.TabContentWidth
 import nova.lunavane.ui.components.StatusTone
 
 @Composable
@@ -123,7 +124,7 @@ internal fun NetworksScreen(
             onSelect = { sessionExpanded = it == 1 },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).widthIn(max = TabContentWidth + 32.dp).fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = if (sessionExpanded) sessionListState else savedListState,

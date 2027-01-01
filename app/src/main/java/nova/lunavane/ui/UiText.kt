@@ -75,7 +75,9 @@ internal fun connectionStatusDescription(
             waitingCount,
             targetCount,
         )
-        ConnectionStatus.CONNECTED -> if (connectedCount >= targetCount) {
+        ConnectionStatus.CONNECTED -> if (targetCount == 1 && connectedCount == 1) {
+            stringResource(R.string.home_desc_connected)
+        } else if (connectedCount >= targetCount) {
             stringResource(R.string.home_desc_multi_connected_all, targetCount)
         } else {
             stringResource(

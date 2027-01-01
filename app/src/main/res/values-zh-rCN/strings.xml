@@ -173,7 +173,7 @@
     <string name="home_metric_networks">网络</string>
     <string name="home_metric_networks_value">%1$d 已连接 · %2$d 已启用</string>
     <string name="home_metric_ip">虚拟 IP</string>
-    <string name="home_metric_peers_shared">节点 Peer（共享）</string>
+    <string name="home_metric_peers_shared">共享节点</string>
     <string name="home_metric_underlay">底层网络</string>
     <string name="home_metric_recovery">传输恢复</string>
     <string name="home_metric_mtu">TUN MTU</string>
